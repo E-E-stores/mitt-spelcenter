@@ -6,28 +6,17 @@ import pandas as pd
 import streamlit as st
 
 st.set_page_config(
-    page_title="Spel-AI Pro 7.0 | Analys, kupong och historik",
+    page_title="Spel-AI Pro 7.0",
     layout="wide",
     initial_sidebar_state="collapsed",
 )
 
-# --- DESIGN & CONTRAST CSS ---
 st.markdown(
     """
     <style>
-    .stApp {
-        background-color: #0b1120;
-        color: #f8fafc;
-    }
-    .block-container {
-        padding-top: 2.2rem;
-        padding-bottom: 2rem;
-        max-width: 1520px;
-    }
-    h1, h2, h3, h4, p, span, label, div[data-testid="stMarkdownContainer"] p {
-        color: #f8fafc;
-    }
-    /* Svart text i alla vita inmatningsrutor, datumväljare och rullmenyer */
+    .stApp { background-color: #0b1120; color: #f8fafc; }
+    .block-container { padding-top: 2.2rem; padding-bottom: 2rem; max-width: 1520px; }
+    h1, h2, h3, h4, p, span, label, div[data-testid="stMarkdownContainer"] p { color: #f8fafc; }
     input, textarea, select,
     div[data-baseweb="input"] input,
     div[data-baseweb="select"] div,
@@ -52,77 +41,20 @@ st.markdown(
         justify-content: space-between;
         align-items: center;
     }
-    .pro-title {
-        font-size: 1.35rem;
-        font-weight: 800;
-        color: #ffffff !important;
-    }
-    .pro-badge {
-        background-color: #10b981;
-        color: #052e16 !important;
-        font-weight: 800;
-        padding: 5px 12px;
-        border-radius: 6px;
-        font-size: 0.82rem;
-    }
-    .panel-title {
-        background-color: #1e293b;
-        border-left: 4px solid #10b981;
-        padding: 9px 14px;
-        font-weight: 700;
-        font-size: 0.95rem;
-        border-radius: 6px;
-        margin-bottom: 10px;
-        color: #ffffff !important;
-    }
-    .kvitto-header {
-        background: linear-gradient(90deg, #1e3a8a 0%, #2563eb 100%);
-        color: #ffffff !important;
-        padding: 11px 16px;
-        border-radius: 8px 8px 0 0;
-        font-weight: 800;
-        font-size: 0.95rem;
-        letter-spacing: 0.6px;
-    }
-    .kvitto-box {
-        background-color: #1e293b;
-        border: 1px solid #334155;
-        border-top: none;
-        border-radius: 0 0 8px 8px;
-        padding: 14px;
-        margin-bottom: 14px;
-    }
-    .metric-card {
-        background-color: #0f172a;
-        border: 1px solid #334155;
-        border-radius: 8px;
-        padding: 10px 14px;
-    }
-    .metric-label {
-        font-size: 0.72rem;
-        color: #94a3b8 !important;
-        text-transform: uppercase;
-        font-weight: 700;
-    }
-    .metric-val {
-        font-size: 1.3rem;
-        color: #38bdf8 !important;
-        font-weight: 800;
-    }
-    .ai-horse-card {
-        background-color: #162032;
-        border: 1px solid #334155;
-        border-left: 4px solid #38bdf8;
-        border-radius: 8px;
-        padding: 12px 14px;
-        margin-bottom: 8px;
-    }
+    .pro-title { font-size: 1.35rem; font-weight: 800; color: #ffffff !important; }
+    .pro-badge { background-color: #10b981; color: #052e16 !important; font-weight: 800; padding: 5px 12px; border-radius: 6px; font-size: 0.82rem; }
+    .panel-title { background-color: #1e293b; border-left: 4px solid #10b981; padding: 9px 14px; font-weight: 700; font-size: 0.95rem; border-radius: 6px; margin-bottom: 10px; color: #ffffff !important; }
+    .kvitto-header { background: linear-gradient(90deg, #1e3a8a 0%, #2563eb 100%); color: #ffffff !important; padding: 11px 16px; border-radius: 8px 8px 0 0; font-weight: 800; font-size: 0.95rem; }
+    .kvitto-box { background-color: #1e293b; border: 1px solid #334155; border-top: none; border-radius: 0 0 8px 8px; padding: 14px; margin-bottom: 14px; }
+    .metric-card { background-color: #0f172a; border: 1px solid #334155; border-radius: 8px; padding: 10px 14px; }
+    .metric-label { font-size: 0.72rem; color: #94a3b8 !important; text-transform: uppercase; font-weight: 700; }
+    .metric-val { font-size: 1.3rem; color: #38bdf8 !important; font-weight: 800; }
+    .ai-horse-card { background-color: #162032; border: 1px solid #334155; border-left: 4px solid #38bdf8; border-radius: 8px; padding: 12px 14px; margin-bottom: 8px; }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
-# --- LÖSENORDSSKYDD ---
 APP_PASSWORD = os.environ.get("SPEL_LOSEN", "18000")
 if "auth" not in st.session_state:
     st.session_state.auth = False
@@ -130,10 +62,7 @@ if "historik" not in st.session_state:
     st.session_state.historik = []
 
 if not st.session_state.auth:
-    st.markdown(
-        '<div class="pro-topbar"><span class="pro-title">Spel-AI Pro 7.0</span><span class="pro-badge">PRIVAT ÅTKOMST</span></div>',
-        unsafe_allow_html=True,
-    )
+    st.markdown('<div class="pro-topbar"><span class="pro-title">Spel-AI Pro 7.0</span><span class="pro-badge">PRIVAT ÅTKOMST</span></div>', unsafe_allow_html=True)
     pwd = st.text_input("Ange ditt personliga lösenord:", type="password")
     if st.button("Logga in", type="primary"):
         if pwd == APP_PASSWORD:
@@ -144,35 +73,25 @@ if not st.session_state.auth:
     st.stop()
 
 
-# --- API-FUNKTIONER ---
 def fetch_json(url: str):
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"},
-    )
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0", "Accept": "application/json"})
     with urllib.request.urlopen(req, timeout=12) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
 @st.cache_data(ttl=180)
 def get_atg_day(datum_str: str):
-    return fetch_json(
-        f"https://atg.se{datum_str}"
-    )
+    return fetch_json(f"https://atg.se{datum_str}")
 
 
 @st.cache_data(ttl=120)
 def get_atg_game(game_id: str):
-    return fetch_json(
-        f"https://atg.se{game_id}"
-    )
+    return fetch_json(f"https://atg.se{game_id}")
 
 
 @st.cache_data(ttl=120)
 def get_atg_race(race_id: str):
-    return fetch_json(
-        f"https://atg.se{race_id}"
-    )
+    return fetch_json(f"https://atg.se{race_id}")
 
 
 @st.cache_data(ttl=300)
@@ -190,14 +109,7 @@ def get_upcoming_trav_cards():
                     tracks = [t.get("name", "") for t in g.get("tracks", [])]
                     bana = " / ".join(tracks) if tracks else "ATG"
                     if gid:
-                        cards.append(
-                            {
-                                "etikett": f"{gtype} · {bana} ({d_str[5:]} {start_t})",
-                                "gtype": gtype,
-                                "gid": gid,
-                                "datum": d_str,
-                            }
-                        )
+                        cards.append({"etikett": f"{gtype} · {bana} ({d_str[5:]} {start_t})", "gtype": gtype, "gid": gid, "datum": d_str})
         except Exception:
             continue
     return cards
@@ -209,9 +121,7 @@ def parse_race_df(race: dict, pool_prefix: str = ""):
     for s in starts:
         num = s.get("number")
         horse = s.get("horse", {}).get("name", "Okänd")
-        first = s.get("driver", {}).get("firstName", "")
-        last = s.get("driver", {}).get("lastName", "")
-        driver = f"{first} {last}".strip()
+        driver = f"{s.get('driver', {}).get('firstName', '')} {s.get('driver', {}).get('lastName', '')}".strip()
         post = s.get("postPosition", num)
         shoes = s.get("horse", {}).get("shoes", {})
         front = "Barfota" if shoes.get("front", {}).get("hasShoe") is False else "Skor"
@@ -228,9 +138,7 @@ def parse_race_df(race: dict, pool_prefix: str = ""):
             if pool_prefix and p_key.startswith(pool_prefix):
                 streck = round(p_val.get("betDistribution", 0) / 100.0, 1)
                 break
-            elif not pool_prefix and p_key.startswith(
-                ("V85", "V75", "GS75", "V86", "V64", "V65", "V5", "V4", "DD", "LD")
-            ):
+            elif not pool_prefix and p_key.startswith(("V85", "V75", "GS75", "V86", "V64", "V65", "V5", "V4", "DD", "LD")):
                 streck = round(p_val.get("betDistribution", 0) / 100.0, 1)
                 break
 
@@ -245,42 +153,14 @@ def parse_race_df(race: dict, pool_prefix: str = ""):
         else:
             motivering = f"Garderingshäst från spår {post} ({balans}, {sulky})."
 
-        rows.append(
-            {
-                "Nr": num,
-                "Häst / Kusk": f"{horse} ({driver})",
-                "Spår": post,
-                "Balans / Vagn": f"{balans} | {sulky}",
-                "Spel %": streck,
-                "V-odds": v_odds,
-                "AI Chans %": verklig,
-                "EV+": ev,
-                "Motivering": motivering,
-            }
-        )
+        rows.append({"Nr": num, "Häst / Kusk": f"{horse} ({driver})", "Spår": post, "Balans / Vagn": f"{balans} | {sulky}", "Spel %": streck, "V-odds": v_odds, "AI Chans %": verklig, "EV+": ev, "Motivering": motivering})
     return pd.DataFrame(rows).sort_values(by=["AI Chans %", "Spel %"], ascending=False)
 
 
-# --- TOPPBAR ---
-st.markdown(
-    '<div class="pro-topbar"><span class="pro-title">Spel-AI Pro 7.0 | Analys, kupong och historik</span><span class="pro-badge">BYGG SYSTEM · EV+ MOTOR AKTIV</span></div>',
-    unsafe_allow_html=True,
-)
+st.markdown('<div class="pro-topbar"><span class="pro-title">Spel-AI Pro 7.0 | Analys, kupong och historik</span><span class="pro-badge">BYGG SYSTEM · EV+ MOTOR AKTIV</span></div>', unsafe_allow_html=True)
 
-# --- FEM SEPARATA FLIKAR ---
-tab_trav, tab_d5, tab_stryk, tab_sido, tab_hist = st.tabs(
-    [
-        "🐎 Trav",
-        "⚡ Daily 5 & Big 9",
-        "⚽ Stryktipset · Europatipset · Topptipset",
-        "🎯 Sidospel",
-        "📁 Historik & Databas",
-    ]
-)
+tab_trav, tab_d5, tab_stryk, tab_sido, tab_hist = st.tabs(["🐎 Trav", "⚡ Daily 5 & Big 9", "⚽ Stryktipset · Europatipset · Topptipset", "🎯 Sidospel", "📁 Historik & Databas"])
 
-# ==============================================================================
-# FLIK 1: TRAV (OMGÅNGSKORT + AVD 1-8 + KUPONG + SPELKVITTO + AI-MOTIVERINGSKORT)
-# ==============================================================================
 with tab_trav:
     st.markdown('<div class="panel-title">Kommande storomgångar & snabbval</div>', unsafe_allow_html=True)
     upcoming = get_upcoming_trav_cards()
@@ -296,5 +176,37 @@ with tab_trav:
     with c1:
         default_form = st.session_state.get("trav_form", "V75")
         form_opts = ["V85", "V75", "GS75", "V86", "V64", "V65", "V5", "V4"]
-        spelform_trav = st.radio(
-            "Spelform:",
+        spelform_trav = st.radio("Spelform:", form_opts, index=form_opts.index(default_form) if default_form in form_opts else 1, horizontal=True)
+    with c2:
+        valt_datum = st.date_input("Datum:", value=st.session_state.get("trav_date", date.today()))
+    with c3:
+        max_insats = st.number_input("Max insats kr:", min_value=10, max_value=5000, value=250, step=10)
+
+    try:
+        games = get_atg_day(valt_datum.isoformat()).get("games", {}).get(spelform_trav, [])
+    except Exception:
+        games = []
+
+    if not games:
+        st.info(f"Ingen {spelform_trav}-omgång hittades för {valt_datum.isoformat()}.")
+    else:
+        game_options = {f"{spelform_trav} – {g['id']}": g["id"] for g in games}
+        vald_omg = st.selectbox("Välj omgång:", list(game_options.keys()))
+        races = get_atg_game(game_options[vald_omg]).get("races", [])
+        radpris = 0.5 if spelform_trav in ("V85", "V75", "GS75") else (0.25 if spelform_trav == "V86" else 1.0)
+        max_rader = int(max_insats / radpris)
+
+        avd_list = []
+        for idx, r in enumerate(races, start=1):
+            df = parse_race_df(r, spelform_trav)
+            top = df.iloc[0]
+            spik_ok = (top["AI Chans %"] >= 46.0) and (top["Spel %"] <= 65.0 or top["EV+"] >= 2.0)
+            avd_list.append({"avd": idx, "df": df, "top": top, "spik_ok": spik_ok, "race": r})
+
+        antal_per_avd = [1 if a["spik_ok"] else 2 for a in avd_list]
+        while True:
+            nu_rader = 1
+            for n in antal_per_avd:
+                nu_rader *= n
+            kand = []
+            for i, a in enumerate(avd_list):
