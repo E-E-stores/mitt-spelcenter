@@ -435,7 +435,7 @@ with tabs[1]:
         st.write("")
         build_trav = st.button("⚙️ Bygg system", type="primary", key="build_trav_btn")
 
-       pool_key = f"{trav_pool}_{st.session_state.trav_date}_{int(max_insats)}"
+    pool_key = f"{trav_pool}_{st.session_state.trav_date}_{int(max_insats)}"
     if pool_key not in st.session_state.trav_selected or build_trav:
         sel_map, scr_map = {}, {}
         budget_rows = max(1, int(max_insats // radpris))
