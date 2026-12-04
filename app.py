@@ -510,7 +510,7 @@ with tabs[1]:
                 is_scr = h_num in scr_map[avd_nr]
                 lbl = f"̶{h_num}̶" if is_scr else f"{h_num}"
                 if st.button(lbl, key=f"tr_{pool_key}_{avd_nr}_{h_num}", type="primary" if is_sel else "secondary", use_container_width=True):
-                    if not is_scr:
+                if not is_scr:
                         if is_sel and len(sel_map[avd_nr]) > 1:
                             sel_map[avd_nr].remove(h_num)
                         elif not is_sel:
