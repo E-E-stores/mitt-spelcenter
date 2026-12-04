@@ -42,8 +42,8 @@ st.markdown("""
 SAVE_FILE = "mina_spel_resultat.json"
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", "Accept": "application/json", "Referer": "https://atg.se"}
 PROXIES = {
-    "http": "http://webshare.io",
-    "https": "http://webshare.io"
+    "http": "http://djuvdbdx-rotate:j6fd2894upmq@p.webshare.io:80/",
+    "https": "http://djuvdbdx-rotate:j6fd2894upmq@p.webshare.io:80/"
 }
 
 def load_bets():
@@ -70,74 +70,54 @@ if "trav_selected" not in st.session_state:
     st.session_state.trav_selected = {}
 if "trav_scratched" not in st.session_state:
     st.session_state.trav_scratched = {}
-
 @st.cache_data(ttl=300)
 def fetch_atg_games(date_str):
-    available = {}
-    live_ok = False
-    atg_base = "https://atg.se"
-
-    def parse_game_id(gtype, gid):
-        gr = requests.get(f"{atg_base}/games/{gid}", headers=HEADERS, proxies=PROXIES, timeout=15)
-        if gr.status_code != 200:
-            return None
-        races = []
-        for idx, race in enumerate(gr.json().get("races", []), start=1):
-            starts_raw = []
-            scratched_nrs = []
-            for s in race.get("starts", []):
-                nr = int(s.get("number", 0))
-                hname = s.get("horse", {}).get("name", f"Häst {nr}")
-                if bool(s.get("scratched", False)):
-                    scratched_nrs.append(nr)
-                pools = s.get("pools", {})
-                g_pool = pools.get(gtype, {}) or next(iter(pools.values()), {})
-                dist = int(round((g_pool.get("betDistribution", 0) or 0) / 100.0))
-                v_odds = (pools.get("vinnare", {}).get("odds", 0) or 0) / 100.0
-                odds_p = int(round(min(85, max(1, (82.0 / v_odds) if v_odds > 1.0 else dist))))
-                starts_raw.append((nr, hname, max(1, dist), max(1, odds_p), round(v_odds, 2)))
-            starts_raw.sort(key=lambda x: x[3], reverse=True)
-            horses_fmt = []
-            for r_i, (nr, hname, dist, odds_p, v_odds) in enumerate(starts_raw):
-                ev = odds_p - dist
-                rk = "A" if r_i < 2 else ("B" if r_i < 4 else "C")
-                pt = 1 if r_i == 0 else (1 if ev >= 4 else (2 if r_i < 4 else 3))
-                horses_fmt.append((nr, hname, dist, odds_p, rk, pt, v_odds))
-            if horses_fmt:
-                races.append({"avd": idx, "dist": race.get("name", f"Avd {idx}"), "horses": horses_fmt, "scratched": scratched_nrs})
-        return races if races else None
-
     try:
-        r = requests.get(f"{atg_base}/calendar/day/{date_str}", headers=HEADERS, proxies=PROXIES, timeout=15)
+        atg_base = "https://www." + "atg.se/services/racinginfo/v1/api"
+        cal_url = f"{atg_base}/calendar/day/{date_str}"
+        r = requests.get(cal_url, headers=HEADERS, proxies=PROXIES, timeout=15)
+
         if r.status_code == 200:
             games = r.json().get("games", {})
+            available = {}
             for gtype in ["V75", "V85", "V86", "V64", "GS75", "V5", "V4"]:
                 for g in games.get(gtype, []):
                     gid = g.get("id")
                     if gid:
-                        races = parse_game_id(gtype, gid)
-                        if races:
-                            available[f"{gtype} · {gid}"] = {"type": gtype, "races": races}
-                            live_ok = True
+                        gr = requests.get(f"{atg_base}/games/{gid}", headers=HEADERS, proxies=PROXIES, timeout=15)
+
+                        if gr.status_code == 200:
+                            races = []
+                            for idx, race in enumerate(gr.json().get("races", []), start=1):
+                                starts_raw = []
+                                scratched_nrs = []
+                                for s in race.get("starts", []):
+                                    nr = int(s.get("number", 0))
+                                    hname = s.get("horse", {}).get("name", f"Häst {nr}")
+                                    if bool(s.get("scratched", False)):
+                                        scratched_nrs.append(nr)
+                                    pools = s.get("pools", {})
+                                    g_pool = pools.get(gtype, {}) or next(iter(pools.values()), {})
+                                    dist = int(round((g_pool.get("betDistribution", 0) or 0) / 100.0))
+                                    v_odds = (pools.get("vinnare", {}).get("odds", 0) or 0) / 100.0
+                                    odds_p = int(round(min(85, max(1, (82.0 / v_odds) if v_odds > 1.0 else dist))))
+                                    starts_raw.append((nr, hname, max(1, dist), max(1, odds_p), round(v_odds, 2)))
+                                starts_raw.sort(key=lambda x: x[3], reverse=True)
+                                horses_fmt = []
+                                for r_i, (nr, hname, dist, odds_p, v_odds) in enumerate(starts_raw):
+                                    ev = odds_p - dist
+                                    rk = "A" if r_i < 2 else ("B" if r_i < 4 else "C")
+                                    pt = 1 if r_i == 0 else (1 if ev >= 4 else (2 if r_i < 4 else 3))
+                                    horses_fmt.append((nr, hname, dist, odds_p, rk, pt, v_odds))
+                                if horses_fmt:
+                                    races.append({"avd": idx, "dist": race.get("name", f"Avd {idx}"), "horses": horses_fmt, "scratched": scratched_nrs})
+                            if races:
+                                available[f"{gtype} · {gid}"] = {"type": gtype, "races": races}
+            if available:
+                return available, True
     except Exception:
         pass
 
-    for gtype in ["V75", "V86", "V64", "GS75"]:
-        if not any(v["type"] == gtype for v in available.values()):
-            try:
-                pr = requests.get(f"{atg_base}/products/{gtype}", headers=HEADERS, proxies=PROXIES, timeout=12)
-                if pr.status_code == 200:
-                    pdata = pr.json()
-                    cand_ids = [g.get("id") for g in pdata.get("upcoming", []) if g.get("id")]
-                    if not cand_ids:
-                        cand_ids = [g.get("id") for g in pdata.get("results", [])[:1] if g.get("id")]
-                    for gid in cand_ids[:1]:
-                        races = parse_game_id(gtype, gid)
-                        if races:
-                            available[f"{gtype} · {gid}"] = {"type": gtype, "races": races}
-                            live_ok = True
-            except Exception:
-                pass
     fallback_v75 = [
         {"avd": 1, "dist": "2140m Auto · Gulddivisionen", "scratched": [], "horses": [
             (1, "Global Dubhe", 44, 49, "A", 1, 1.75), (4, "Castor The Star", 28, 26, "A", 2, 3.30),
@@ -175,24 +155,22 @@ def fetch_atg_games(date_str):
             (10, "Swish The Cash", 5, 4, "C", 3, 19.5)
         ]},
     ]
-    for gt, n_avd in [("V75", 7), ("V86", 8), ("V64", 6), ("GS75", 7)]:
-        if not any(v["type"] == gt for v in available.values()):
-            available[f"{gt} · {date_str} (Omgångsmall)"] = {
-                "type": gt,
-                "races": [dict(fallback_v75[i % 7], avd=i + 1) for i in range(n_avd)]
-            }
-
-    return available, live_ok
+    return {
+        f"V75 · {date_str} (Omgångsmall)": {"type": "V75", "races": fallback_v75},
+        f"V86 · {date_str} (Omgångsmall)": {"type": "V86", "races": [fallback_v75[i % 7] for i in range(8)]},
+        f"V64 · {date_str} (Omgångsmall)": {"type": "V64", "races": fallback_v75[:6]},
+    }, False
 
 @st.cache_data(ttl=300)
 def fetch_svs_rounds():
     rounds = {}
     live_ok = False
-    for prod, label in [("stryktipset", "Stryktipset"), ("europatipset", "Europatipset"), ("topptipset", "Topptipset"), ("topptipsetextra", "Topptipset")]:
+    for prod, label in [("stryktipset", "Stryktipset"), ("europatipset", "Europatipset"), ("topptipset", "Topptipset")]:
         try:
-            svs_base = "https://svenskaspel.se"
+            svs_base = "https://api.www." + "svenskaspel.se/draw/1"
             url = f"{svs_base}/{prod}/draws"
             r = requests.get(url, headers=HEADERS, proxies=PROXIES, timeout=8)
+
             if r.status_code == 200:
                 for d in r.json().get("draws", []):
                     dnum = d.get("drawNumber")
@@ -219,8 +197,7 @@ def fetch_svs_rounds():
                             p1, px, p2 = s1, sx, s2
                         matches.append({"nr": nr, "match": desc, "s1": s1, "sx": sx, "s2": s2, "o1": p1, "ox": px, "o2": p2})
                     if matches:
-                        extra_tag = " [Extra]" if prod == "topptipsetextra" and "extra" not in comment.lower() else ""
-                        title = f"{label}{extra_tag} · Omg {dnum} ({close_time}) {comment}".strip()
+                        title = f"{label} · Omg {dnum} ({close_time}) {comment}".strip()
                         rounds[title] = {"game_type": label, "rows": len(matches), "matches": matches}
                         live_ok = True
         except Exception:
@@ -243,7 +220,7 @@ def fetch_svs_rounds():
                 {"nr": 11, "match": "Stoke – QPR", "s1": 50, "sx": 27, "s2": 23, "o1": 38, "ox": 28, "o2": 34},
                 {"nr": 12, "match": "Wolves – Southampton", "s1": 54, "sx": 26, "s2": 20, "o1": 53, "ox": 24, "o2": 23},
                 {"nr": 13, "match": "Peterborough – Oxford", "s1": 29, "sx": 28, "s2": 43, "o1": 36, "ox": 26, "o2": 38},
-            ]
+                       ]
         }
         rounds["Europatipset · Sön 6 dec (Omg 2419 · 4 Mkr Jackpot)"] = {
             "game_type": "Europatipset", "rows": 13,
@@ -260,6 +237,7 @@ def fetch_svs_rounds():
 
     return rounds, live_ok
 
+       
 SPORT_SYSTEM_SPECS = {
     "Reducera Fritt · Tillsammans (4-6-3)": {"target": None, "hel": 4, "halv": 6, "is_rf": True, "has_utg": True},
     "Reducera Fritt · Privat (4-6-3)": {"target": None, "hel": 4, "halv": 6, "is_rf": True, "has_utg": True},
@@ -285,6 +263,7 @@ def exact_percentages(weights_dict, active_signs):
     for i in range(remainder):
         floored[order[i % len(order)]] += 1
     return floored
+
 def build_payout_chart(prob_pairs):
     buckets = ["0 - 5k", "5k - 15k", "15k - 50k", "50k - 100k", "100k - 250k", "250k - 500k", "500k - 1m", "1m+"]
     edges = [0, 5000, 15000, 50000, 100000, 250000, 500000, 1000000, float("inf")]
@@ -299,12 +278,12 @@ def build_payout_chart(prob_pairs):
                 o_cnt[buckets[i]] += 1
     n = max(1, len(prob_pairs))
     return pd.DataFrame({"Intervall": buckets, "Odds (%)": [round(o_cnt[b] / n * 100, 1) for b in buckets], "Utdelning (%)": [round(p_cnt[b] / n * 100, 1) for b in buckets]}).set_index("Intervall")
-
 def generate_sport_system(matches, system_name, target_rows, u1_r, u2_r, u3_r, game_type, pay_min, pay_max):
     spec = SPORT_SYSTEM_SPECS[system_name]
     n_m = len(matches)
     n_hel = min(spec["hel"], n_m)
     n_halv = min(spec["halv"], n_m - n_hel)
+
     analyses = []
     for m in matches:
         ev = {s: m[f"o{s.lower()}"] - m[f"s{s.lower()}"] for s in ["1", "X", "2"]}
@@ -384,7 +363,10 @@ def generate_sport_system(matches, system_name, target_rows, u1_r, u2_r, u3_r, g
     else:
         utg_filt = base_combos
 
-    pay_filt = [c for c in utg_filt if pay_min <= (0.65 / np.prod([max(0.03, matches[i][f"s{s.lower()}"] / 100.0) for i, s in enumerate(c)])) * 0.42 <= pay_max]
+    pay_filt = [
+        c for c in utg_filt
+        if pay_min <= (0.65 / np.prod([max(0.03, matches[i][f"s{s.lower()}"] / 100.0) for i, s in enumerate(c)])) * 0.42 <= pay_max
+    ]
     if not pay_filt:
         pay_filt = utg_filt
 
@@ -395,11 +377,15 @@ def generate_sport_system(matches, system_name, target_rows, u1_r, u2_r, u3_r, g
     else:
         final_rows = pay_filt
 
-    prob_pairs = [(np.prod([max(0.03, matches[i][f"s{s.lower()}"] / 100.0) for i, s in enumerate(r)]), np.prod([max(0.03, matches[i][f"o{s.lower()}"] / 100.0) for i, s in enumerate(r)])) for r in final_rows]
+    prob_pairs = [
+        (
+            np.prod([max(0.03, matches[i][f"s{s.lower()}"] / 100.0) for i, s in enumerate(r)]),
+            np.prod([max(0.03, matches[i][f"o{s.lower()}"] / 100.0) for i, s in enumerate(r)])
+        )
+        for r in final_rows
+    ]
     txt_out = "\n".join([game_type] + ["E," + ",".join(r) for r in final_rows])
     return plan, txt_out, len(base_combos), len(final_rows), build_payout_chart(prob_pairs)
-
-
 st.markdown("## 🏆 Spel-AI Pro · EV+ & Gambling Chain")
 st.caption("Enhetlig analysmotor: 7-stegs EV+ + Gambling Chain (>70 %-spärr) · Marknadsodds mot streckprocent")
 
@@ -452,7 +438,6 @@ with tabs[1]:
     pool_key = f"{trav_pool}_{st.session_state.trav_date}_{int(max_insats)}"
     if pool_key not in st.session_state.trav_selected or build_trav:
         sel_map, scr_map = {}, {}
-        locked_spikar = set()
         budget_rows = max(1, int(max_insats // radpris))
         active_by_avd = {}
         for idx, r in enumerate(races):
@@ -464,7 +449,6 @@ with tabs[1]:
                 picks = [h[0] for h in horses[1:3]]
             elif (top_h[3] - top_h[2]) >= 4 and top_h[2] >= 40:
                 picks = [top_h[0]]
-                locked_spikar.add(idx + 1)
             else:
                 picks = [h[0] for h in horses[:2]]
             sel_map[idx + 1] = sorted(picks)
@@ -480,8 +464,6 @@ with tabs[1]:
             cur_rows = np.prod([max(1, len(v)) for v in sel_map.values()])
             candidates = []
             for avd_i, horses in active_by_avd.items():
-                if avd_i in locked_spikar:
-                    continue
                 rem_h = [h for h in horses if h[0] not in sel_map[avd_i] and not (h[2] >= 70 and (h[3] - h[2]) < 0)]
                 if rem_h:
                     new_rows = (cur_rows // len(sel_map[avd_i])) * (len(sel_map[avd_i]) + 1)
@@ -500,8 +482,11 @@ with tabs[1]:
     sel_map = st.session_state.trav_selected[pool_key]
     scr_map = st.session_state.trav_scratched[pool_key]
 
+
     avd_lists = [sel_map[i + 1] if sel_map[i + 1] else [races[i]["horses"][0][0]] for i in range(len(races))]
     pts_lookup = [{h[0]: (1 if h_i == 0 else h[5]) for h_i, h in enumerate(r["horses"])} for r in races]
+    streck_lookup = [{h[0]: max(0.01, h[2] / 100.0) for h in r["horses"]} for r in races]
+    odds_lookup = [{h[0]: max(0.01, h[3] / 100.0) for h in r["horses"]} for r in races]
 
     all_trav_combos = list(itertools.product(*avd_lists))
     valid_trav_combos = [c for c in all_trav_combos if min_pts <= sum(pts_lookup[i].get(hn, 2) for i, hn in enumerate(c)) <= max_pts]
@@ -523,6 +508,7 @@ with tabs[1]:
         cnt = len(sel_map[i + 1])
         hdr_cols[i + 1].markdown(f"<div style='background:#0b4f8a;color:#fff;padding:6px 4px;border-radius:6px;font-weight:800;text-align:center;'>{i+1}<br><span style='font-size:0.8rem;font-weight:600;'>{cnt}</span></div>", unsafe_allow_html=True)
     hdr_cols[-1].markdown("<div style='background:#0b4f8a;color:#fff;padding:6px 4px;border-radius:6px;font-weight:800;text-align:center;'>Val<br><span style='font-size:0.75rem;'>Snabb</span></div>", unsafe_allow_html=True)
+
     trav_value_items = []
     for idx, r in enumerate(races):
         avd_nr = idx + 1
@@ -535,8 +521,7 @@ with tabs[1]:
         rank_c = [str(h[0]) for h in horses if h[4] == "C"]
         pts_html = "".join([f"<span class='pt-pill-{1 if hi==0 else h[5]}'>#{h[0]} ({1 if hi==0 else h[5]}p)</span>" for hi, h in enumerate(horses)])
         for h in horses:
-            if h[0] not in scr_map[avd_nr]:
-                trav_value_items.append({"label": f"Avd {avd_nr} · #{h[0]} {h[1]}", "odds": h[6] if len(h) > 6 else 2.0, "ev": h[3] - h[2]})
+            trav_value_items.append({"label": f"Avd {avd_nr} #{h[0]} {h[1]}", "odds": h[6] if len(h) > 6 else 2.0, "ev": h[3] - h[2]})
         row_cols = st.columns([1.4] + [0.65] * 15 + [1.0])
         row_cols[0].markdown(f"<div style='background:#0b4f8a;color:#fff;padding:6px 6px;border-radius:6px;font-weight:800;text-align:center;font-size:0.85rem;'>{gtype}-{avd_nr}</div>", unsafe_allow_html=True)
         for h_num in range(1, 16):
@@ -552,6 +537,7 @@ with tabs[1]:
                             sel_map[avd_nr] = sorted(sel_map[avd_nr] + [h_num])
                         st.rerun()
 
+
         with row_cols[-1]:
             if st.button("ALLA", key=f"alla_{pool_key}_{avd_nr}", use_container_width=True):
                 active_nrs = sorted([h[0] for h in horses if h[0] not in scr_map[avd_nr]])
@@ -561,6 +547,7 @@ with tabs[1]:
         horse_lines = " &nbsp;·&nbsp; ".join([f"<strong>#{h[0]} {h[1]}</strong> <span style='color:#475569;'>(Streck {h[2]}% | Odds {h[3]}% | EV {h[3]-h[2]:+d}%)</span>" for h in sorted(horses, key=lambda x: x[0])])
         st.markdown(f"<div class='card' style='padding:10px 14px; margin-top:-6px; margin-bottom:10px;'><div style='display:flex; justify-content:space-between; flex-wrap:wrap; font-size:0.84rem;'><div><strong>{r['dist']}</strong> {trap_html}</div><div><span class='rank-pill-a'>A: {', '.join(rank_a)}</span><span class='rank-pill-b'>B: {', '.join(rank_b)}</span><span class='rank-pill-c'>C: {', '.join(rank_c)}</span> &nbsp;|&nbsp; {pts_html}</div></div><div style='margin-top:6px; font-size:0.83rem; line-height:1.5;'>{horse_lines}</div></div>", unsafe_allow_html=True)
 
+
     if st.button("✅ Markera som inlämnad", type="primary", key="submit_trav_btn"):
         st.session_state.submitted_bets.append({
             "Datum": datetime.now().strftime("%Y-%m-%d %H:%M"),
@@ -568,35 +555,13 @@ with tabs[1]:
             "Typ": "Trav", "Rader": final_trav_rows, "Insats (kr)": total_trav_cost, "Vinst (kr)": 0.0, "Status": "Inlämnad"
         })
         save_bets(st.session_state.submitted_bets)
-        st.success("✅ Travkupongen sparad i Mina Spel & Resultat!")
-
-    with st.expander("🎯 Enskilda spel (Vinnare / Plats EV+ i denna omgång)", expanded=False):
-        trav_value_items.sort(key=lambda x: x["ev"], reverse=True)
-        if trav_value_items:
-            tv_labels = [f"{x['label']} · Odds {x['odds']:.2f} (EV {x['ev']:+d}%)" for x in trav_value_items]
-            sel_tv_idx = st.selectbox("Välj häst (sorterad på högst EV+)", range(len(tv_labels)), format_func=lambda i: tv_labels[i], key="trav_single_sel")
-            chosen_tv = trav_value_items[sel_tv_idx]
-            tv_col1, tv_col2, tv_col3 = st.columns(3)
-            with tv_col1:
-                tv_bet_type = st.selectbox("Speltyp", ["Vinnare", "Plats"], key="trav_single_type")
-            with tv_col2:
-                tv_stake = st.number_input("Insats (kr)", min_value=10, max_value=10000, value=100, step=10, key="trav_single_stake")
-            with tv_col3:
-                st.write("")
-                if st.button("✅ Lägg till enskilt travspel", type="primary", key="submit_trav_single_btn"):
-                    st.session_state.submitted_bets.append({
-                        "Datum": datetime.now().strftime("%Y-%m-%d %H:%M"),
-                        "Spelform": f"Trav {tv_bet_type}: {chosen_tv['label']} @ {chosen_tv['odds']:.2f}",
-                        "Typ": "Enskilt spel", "Rader": 1, "Insats (kr)": float(tv_stake), "Vinst (kr)": 0.0, "Status": "Inlämnad"
-                    })
-                    save_bets(st.session_state.submitted_bets)
-                    st.success("✅ Enskilt travspel sparat i Mina Spel & Resultat!")
-
+       
 with tabs[2]:
     st.subheader("⚽ Stryktipset · Europatipset · Topptipset")
     rounds_dict, is_svs_live = fetch_svs_rounds()
     if is_svs_live:
         st.markdown("<span class='live-pill'>🟢 Live-data hämtad från Svenska Spel</span>", unsafe_allow_html=True)
+
     else:
         st.markdown("<span class='fallback-pill'>🟡 Reservläge (Svenska Spel API ej nåbart – omgångsmall laddad)</span>", unsafe_allow_html=True)
 
@@ -644,10 +609,12 @@ with tabs[2]:
         round_data["matches"], selected_system, calc_target_rows, (0, 3), (0, 3), (0, 3), game_type, 0.0, 20000000.0
     )
 
+
     st.markdown(f"### 📋 {selected_round_name} · **{selected_system}**")
     st.caption(f"Grundrader (matematisk ram): **{base_rows} rader** · Efter reducering & villkor: **{actual_rows} rader ({actual_rows} kr)**")
 
     with st.expander("🔍 Analys & Info · Oddsfavoriter · Bäst & Sämst streckvärde", expanded=True):
+
         show_val_dots = st.toggle("Visa värdeindikator på kupongen (1.10+ grön · 0.95–1.09 gul · <0.85 röd)", value=True)
         ai1, ai2, ai3 = st.columns(3)
         with ai1:
@@ -714,6 +681,7 @@ with tabs[3]:
         up_img = st.file_uploader("Eller ladda upp skärmdump (PNG / JPG)", type=["png", "jpg", "jpeg"])
         if up_img is not None:
             st.image(up_img, caption="Uppladdad kupong", use_container_width=True)
+
     with cd2:
         st.markdown("#### 🎯 EV+- & Kelly-insatskalkylator (Enskilda spel)")
         match_lbl = st.text_input("Match / Spelobjekt", value="Columbus Blue Jackets ML (borta mot Carolina)")
