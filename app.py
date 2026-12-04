@@ -606,7 +606,7 @@ with tabs[2]:
         trap_badge = f"<span class='warn-70'>⚠️ {row['trap_label']}</span>" if row["trap"] else ""
         c1.markdown(f"{val_dot}**{row['nr']}. {row['match']}** {trap_badge}", unsafe_allow_html=True)
         c2.caption(f"S: {row['streck_str']} | O: {row['odds_str']}")
-                c2.caption(f"S: {row['streck_str']} | O: {row['odds_str']}")
+        c2.caption(f"S: {row['streck_str']} | O: {row['odds_str']}")
         pills_html = ""
         for s in ["1", "X", "2"]:
             cls = "sign-active" if s in row["chosen"] else "sign-inactive"
