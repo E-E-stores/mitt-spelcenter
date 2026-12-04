@@ -435,18 +435,20 @@ with tabs[1]:
         st.write("")
         build_trav = st.button("⚙️ Bygg system", type="primary", key="build_trav_btn")
 
-    pool_key = f"{trav_pool}_{st.session_state.trav_date}"
+    pool_key = f"{trav_pool}_{st.session_state.trav_date}_{int(max_insats)}"
     if pool_key not in st.session_state.trav_selected or build_trav:
         sel_map, scr_map = {}, {}
-        budget_rows = int(max_insats // radpris)
+        budget_rows = max(1, int(max_insats // radpris))
+        active_by_avd = {}
         for idx, r in enumerate(races):
             scr_list = r.get("scratched", [])
             horses = [h for h in r["horses"] if h[0] not in scr_list]
+            active_by_avd[idx + 1] = horses
             top_h = horses[0]
             if top_h[2] >= 70 and (top_h[3] - top_h[2]) < 0:
-                picks = [h[0] for h in horses[1:4]]
+                picks = [h[0] for h in horses[1:3]]
             elif (top_h[3] - top_h[2]) >= 4 and top_h[2] >= 40:
-                picks = [th[0]] if (th := top_h) else [top_h[0]]
+                picks = [top_h[0]]
             else:
                 picks = [h[0] for h in horses[:2]]
             sel_map[idx + 1] = sorted(picks)
@@ -458,10 +460,28 @@ with tabs[1]:
                 break
             sel_map[longest_avd] = sel_map[longest_avd][:-1]
 
+        while True:
+            cur_rows = np.prod([max(1, len(v)) for v in sel_map.values()])
+            candidates = []
+            for avd_i, horses in active_by_avd.items():
+                rem_h = [h for h in horses if h[0] not in sel_map[avd_i] and not (h[2] >= 70 and (h[3] - h[2]) < 0)]
+                if rem_h:
+                    new_rows = (cur_rows // len(sel_map[avd_i])) * (len(sel_map[avd_i]) + 1)
+                    if new_rows <= budget_rows:
+                        next_h = rem_h[0]
+                        candidates.append((next_h[3] - next_h[2] + next_h[3] * 0.3, avd_i, next_h[0]))
+            if not candidates:
+                break
+            candidates.sort(reverse=True)
+            _, best_avd, best_h_nr = candidates[0]
+            sel_map[best_avd] = sorted(sel_map[best_avd] + [best_h_nr])
+
         st.session_state.trav_selected[pool_key] = sel_map
         st.session_state.trav_scratched[pool_key] = scr_map
+
     sel_map = st.session_state.trav_selected[pool_key]
     scr_map = st.session_state.trav_scratched[pool_key]
+
 
     avd_lists = [sel_map[i + 1] if sel_map[i + 1] else [races[i]["horses"][0][0]] for i in range(len(races))]
     pts_lookup = [{h[0]: (1 if h_i == 0 else h[5]) for h_i, h in enumerate(r["horses"])} for r in races]
@@ -535,49 +555,12 @@ with tabs[1]:
             "Typ": "Trav", "Rader": final_trav_rows, "Insats (kr)": total_trav_cost, "Vinst (kr)": 0.0, "Status": "Inlämnad"
         })
         save_bets(st.session_state.submitted_bets)
-        pool_key = f"{trav_pool}_{st.session_state.trav_date}_{max_insats}"
-    if pool_key not in st.session_state.trav_selected or build_trav:
-        sel_map, scr_map = {}, {}
-        budget_rows = max(1, int(max_insats // radpris))
-        active_by_avd = {}
-        for idx, r in enumerate(races):
-            scr_list = r.get("scratched", [])
-            horses = [h for h in r["horses"] if h[0] not in scr_list]
-            active_by_avd[idx + 1] = horses
-            top_h = horses[0]
-            if top_h[2] >= 70 and (top_h[3] - top_h[2]) < 0:
-                picks = [h[0] for h in horses[1:3]]
-            elif (top_h[3] - top_h[2]) >= 4 and top_h[2] >= 40:
-                picks = [top_h[0]]
-            else:
-                picks = [h[0] for h in horses[:2]]
-            sel_map[idx + 1] = sorted(picks)
-            scr_map[idx + 1] = list(scr_list)
-
-        while np.prod([max(1, len(v)) for v in sel_map.values()]) > budget_rows:
-            longest_avd = max(sel_map.keys(), key=lambda k: len(sel_map[k]))
-            if len(sel_map[longest_avd]) <= 1:
-                break
-            sel_map[longest_avd] = sel_map[longest_avd][:-1]
-
-        while True:
-            cur_rows = np.prod([max(1, len(v)) for v in sel_map.values()])
-            candidates = []
-            for avd_i, horses in active_by_avd.items():
-                rem_h = [h for h in horses if h[0] not in sel_map[avd_i] and not (h[2] >= 70 and (h[3] - h[2]) < 0)]
-                if rem_h:
-                    new_rows = cur_rows // len(sel_map[avd_i]) * (len(sel_map[avd_i]) + 1)
-                    if new_rows <= budget_rows * 1.15:
-                        next_h = rem_h[0]
-                        candidates.append((next_h[3] - next_h[2] + next_h[3] * 0.3, avd_i, next_h[0]))
-            if not candidates:
-                break
-            candidates.sort(reverse=True)
-            _, best_avd, best_h_nr = candidates[0]
-            sel_map[best_avd] = sorted(sel_map[best_avd] + [best_h_nr])
-
-        st.session_state.trav_selected[pool_key] = sel_map
-        st.session_state.trav_scratched[pool_key] = scr_map
+       
+with tabs[2]:
+    st.subheader("⚽ Stryktipset · Europatipset · Topptipset")
+    rounds_dict, is_svs_live = fetch_svs_rounds()
+    if is_svs_live:
+        st.markdown("<span class='live-pill'>🟢 Live-data hämtad från Svenska Spel</span>", unsafe_allow_html=True)
 
     else:
         st.markdown("<span class='fallback-pill'>🟡 Reservläge (Svenska Spel API ej nåbart – omgångsmall laddad)</span>", unsafe_allow_html=True)
