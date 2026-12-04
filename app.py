@@ -285,9 +285,121 @@ def exact_percentages(weights_dict, active_signs):
     for i in range(remainder):
         floored[order[i % len(order)]] += 1
     return floored
-
 def build_payout_chart(prob_pairs):
     buckets = ["0 - 5k", "5k - 15k", "15k - 50k", "50k - 100k", "100k - 250k", "250k - 500k", "500k - 1m", "1m+"]
+    edges = [0, 5000, 15000, 50000, 100000, 250000, 500000, 1000000, float("inf")]
+    p_cnt, o_cnt = {b: 0 for b in buckets}, {b: 0 for b in buckets}
+    for ps, po in prob_pairs:
+        ep = min(15000000.0, (0.65 / max(1e-9, ps)) * 0.42)
+        eo = min(15000000.0, (0.65 / max(1e-9, po)) * 0.42)
+        for i in range(len(buckets)):
+            if edges[i] <= ep < edges[i + 1]:
+                p_cnt[buckets[i]] += 1
+            if edges[i] <= eo < edges[i + 1]:
+                o_cnt[buckets[i]] += 1
+    n = max(1, len(prob_pairs))
+    return pd.DataFrame({"Intervall": buckets, "Odds (%)": [round(o_cnt[b] / n * 100, 1) for b in buckets], "Utdelning (%)": [round(p_cnt[b] / n * 100, 1) for b in buckets]}).set_index("Intervall")
+
+def generate_sport_system(matches, system_name, target_rows, u1_r, u2_r, u3_r, game_type, pay_min, pay_max):
+    spec = SPORT_SYSTEM_SPECS[system_name]
+    n_m = len(matches)
+    n_hel = min(spec["hel"], n_m)
+    n_halv = min(spec["halv"], n_m - n_hel)
+    analyses = []
+    for m in matches:
+        ev = {s: m[f"o{s.lower()}"] - m[f"s{s.lower()}"] for s in ["1", "X", "2"]}
+        op = {s: m[f"o{s.lower()}"] for s in ["1", "X", "2"]}
+        sp = {s: m[f"s{s.lower()}"] for s in ["1", "X", "2"]}
+        top_s = max(["1", "X", "2"], key=lambda s: sp[s])
+        trap = (sp[top_s] >= 70 and ev[top_s] < 0)
+        best_s = max(["1", "X", "2"], key=lambda s: op[s] + ev[s] * 1.5)
+        score = -999 if trap else (op[best_s] + ev[best_s] * 2.0)
+        best_ev_s = max(["1", "X", "2"], key=lambda s: ev[s])
+        val_ratio = round(op[best_ev_s] / max(1, sp[best_ev_s]), 2)
+        analyses.append({"m": m, "ev": ev, "op": op, "sp": sp, "top_s": top_s, "trap": trap, "score": score, "best_ev_s": best_ev_s, "val_ratio": val_ratio})
+
+    ranked = sorted(range(n_m), key=lambda i: analyses[i]["score"], reverse=True)
+    n_spik = max(0, n_m - n_hel - n_halv)
+    spik_idx = set(ranked[:n_spik])
+    rem = [i for i in ranked if i not in spik_idx]
+    halv_idx = set(rem[:n_halv])
+    hel_idx = set(rem[n_halv:])
+
+    hel_sorted = sorted(list(hel_idx))
+    halv_sorted = sorted(list(halv_idx))
+    utg_grp_map = {}
+    for g_nr in range(1, 4):
+        if g_nr - 1 < len(hel_sorted):
+            utg_grp_map[hel_sorted[g_nr - 1]] = f"Utgång {g_nr}"
+        for h_i in halv_sorted[(g_nr - 1) * 2: g_nr * 2]:
+            utg_grp_map[h_i] = f"Utgång {g_nr}"
+    plan, sign_sets = [], []
+    for i, item in enumerate(analyses):
+        m, ev, op, sp, best_ev_s = item["m"], item["ev"], item["op"], item["sp"], item["best_ev_s"]
+        if i in spik_idx:
+            chosen = [max(["1", "X", "2"], key=lambda s: op[s] + ev[s] * 1.5)]
+        elif i in halv_idx:
+            if item["trap"]:
+                ts = item["top_s"]
+                ob = max([s for s in ["1", "X", "2"] if s != ts], key=lambda s: ev[s] + op[s] * 0.4)
+                chosen = [s for s in ["1", "X", "2"] if s in [ts, ob]]
+            else:
+                t2 = sorted(["1", "X", "2"], key=lambda s: op[s] + ev[s] * 1.6, reverse=True)[:2]
+                chosen = [s for s in ["1", "X", "2"] if s in t2]
+        else:
+            chosen = ["1", "X", "2"]
+
+        if len(chosen) == 1:
+            utg_list = chosen
+        elif len(chosen) == 2:
+            if item["trap"]:
+                nt = [s for s in chosen if s != item["top_s"]]
+                utg_list = nt if nt else [chosen[0]]
+            else:
+                utg_list = [best_ev_s] if best_ev_s in chosen else [chosen[0]]
+        else:
+            sev = sorted(["1", "X", "2"], key=lambda s: ev[s], reverse=True)
+            utg_list = [s for s in ["1", "X", "2"] if s in sev[:2]] if ev[sev[1]] >= 3 else [sev[0]]
+
+        rf_pct = exact_percentages({s: max(10, op[s] + ev[s] * 1.8) for s in ["1", "X", "2"]}, chosen)
+        plan.append({
+            "nr": m["nr"], "match": m["match"], "streck_str": f"{m['s1']}-{m['sx']}-{m['s2']}%", "odds_str": f"{m['o1']}-{m['ox']}-{m['o2']}%",
+            "chosen": chosen, "utg_group": utg_grp_map.get(i, "–"), "utg": "".join(utg_list), "utg_list": utg_list, "rf": rf_pct,
+            "best_ev": f"{best_ev_s} ({ev[best_ev_s]:+d}%)", "best_ev_val": ev[best_ev_s], "worst_ev_val": min(ev.values()),
+            "min_odds": round(100.0 / max(1, max(op.values())), 2), "val_ratio": item["val_ratio"], "trap": item["trap"],
+            "trap_label": f">{sp[item['top_s']]}% FÄLL-LÄGE ({item['top_s']} {sp[item['top_s']]}%)" if item["trap"] else ""
+        })
+        sign_sets.append(chosen)
+    base_combos = list(itertools.product(*sign_sets))
+    if spec["has_utg"]:
+        utg_filt = []
+        for c in base_combos:
+            h1 = sum(1 for i, s in enumerate(c) if plan[i]["utg_group"] == "Utgång 1" and s in plan[i]["utg_list"])
+            h2 = sum(1 for i, s in enumerate(c) if plan[i]["utg_group"] == "Utgång 2" and s in plan[i]["utg_list"])
+            h3 = sum(1 for i, s in enumerate(c) if plan[i]["utg_group"] == "Utgång 3" and s in plan[i]["utg_list"])
+            if (u1_r[0] <= h1 <= u1_r[1]) and (u2_r[0] <= h2 <= u2_r[1]) and (u3_r[0] <= h3 <= u3_r[1]):
+                utg_filt.append(c)
+        if not utg_filt:
+            utg_filt = base_combos
+    else:
+        utg_filt = base_combos
+
+    pay_filt = [c for c in utg_filt if pay_min <= (0.65 / np.prod([max(0.03, matches[i][f"s{s.lower()}"] / 100.0) for i, s in enumerate(c)])) * 0.42 <= pay_max]
+    if not pay_filt:
+        pay_filt = utg_filt
+
+    desired = spec["target"] if spec["target"] is not None else target_rows
+    if len(pay_filt) > desired:
+        step = len(pay_filt) / desired
+        final_rows = [pay_filt[int(i * step)] for i in range(desired)]
+    else:
+        final_rows = pay_filt
+
+    prob_pairs = [(np.prod([max(0.03, matches[i][f"s{s.lower()}"] / 100.0) for i, s in enumerate(r)]), np.prod([max(0.03, matches[i][f"o{s.lower()}"] / 100.0) for i, s in enumerate(r)])) for r in final_rows]
+    txt_out = "\n".join([game_type] + ["E," + ",".join(r) for r in final_rows])
+    return plan, txt_out, len(base_combos), len(final_rows), build_payout_chart(prob_pairs)
+
+
 st.markdown("## 🏆 Spel-AI Pro · EV+ & Gambling Chain")
 st.caption("Enhetlig analysmotor: 7-stegs EV+ + Gambling Chain (>70 %-spärr) · Marknadsodds mot streckprocent")
 
