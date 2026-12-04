@@ -578,6 +578,11 @@ with tabs[1]:
 
         st.session_state.trav_selected[pool_key] = sel_map
         st.session_state.trav_scratched[pool_key] = scr_map
+with tabs[2]:
+    st.subheader("⚽ Stryktipset · Europatipset · Topptipset")
+    rounds_dict, is_svs_live = fetch_svs_rounds()
+    if is_svs_live:
+        st.markdown("<span class='live-pill'>🟢 Live-data hämtad från Svenska Spel</span>", unsafe_allow_html=True)
 
     else:
         st.markdown("<span class='fallback-pill'>🟡 Reservläge (Svenska Spel API ej nåbart – omgångsmall laddad)</span>", unsafe_allow_html=True)
