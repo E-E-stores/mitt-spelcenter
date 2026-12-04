@@ -481,7 +481,7 @@ with tabs[1]:
     m3.metric("Kupongkostnad", f"{total_trav_cost:.2f} kr")
     m4.metric("Kvar till maxbudget", f"{max_insats - total_trav_cost:+.2f} kr")
 
-        hdr_cols = st.columns([1.4] + [0.65] * len(races) + [1.0])
+     hdr_cols = st.columns([1.4] + [0.65] * len(races) + [1.0])
     hdr_cols[0].markdown(f"<div style='background:#0b4f8a;color:#fff;padding:6px 8px;border-radius:6px;font-weight:800;text-align:center;'>{gtype}<br><span style='font-size:0.75rem;font-weight:500;'>Hästar</span></div>", unsafe_allow_html=True)
     for i, r in enumerate(races):
         cnt = len(sel_map[i + 1])
