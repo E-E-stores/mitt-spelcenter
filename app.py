@@ -535,7 +535,7 @@ with tabs[1]:
             "Typ": "Trav", "Rader": final_trav_rows, "Insats (kr)": total_trav_cost, "Vinst (kr)": 0.0, "Status": "Inlämnad"
         })
         save_bets(st.session_state.submitted_bets)
-            pool_key = f"{trav_pool}_{st.session_state.trav_date}_{max_insats}"
+        pool_key = f"{trav_pool}_{st.session_state.trav_date}_{max_insats}"
     if pool_key not in st.session_state.trav_selected or build_trav:
         sel_map, scr_map = {}, {}
         budget_rows = max(1, int(max_insats // radpris))
