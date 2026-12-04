@@ -1,0 +1,2 @@
+# Spel-AI Pro - Testfil för nedladdning
+# Klistra in eller ladda upp din riktiga app.py i chatten så genererar jag din färdiga uppdaterade fil på samma sätt!
