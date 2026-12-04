@@ -569,47 +569,47 @@ with tabs[2]:
     available_systems = [s for s in SPORT_SYSTEM_SPECS.keys() if not (game_type == "Topptipset" and "Reducera Fritt" in s)]
     with cs2:
         selected_system = st.selectbox("Spelsätt / Reducering", available_systems, key="sport_sys_sel")
+    base_spec = SPORT_SYSTEM_SPECS[selected_system]
+    with cs3:
+        budget_kr = st.number_input("Spelbudget (kr)", min_value=16, max_value=10000, value=192 if game_type != "Topptipset" else 48, step=16, key="sport_budget_kr")
+    calc_target_rows = base_spec["target"] if base_spec["target"] is not None else int(budget_kr)
+
+    if base_spec["target"] is None and game_type != "Topptipset":
+        if budget_kr <= 64:
+            dyn_hel, dyn_halv = 2, 5
+        elif budget_kr <= 128:
+            dyn_hel, dyn_halv = 3, 6
+        elif budget_kr <= 256:
+            dyn_hel, dyn_halv = 4, 6
+        elif budget_kr <= 512:
+            dyn_hel, dyn_halv = 5, 6
+        else:
+            dyn_hel, dyn_halv = 6, 6
+    else:
+        dyn_hel, dyn_halv = base_spec["hel"], base_spec["halv"]
+
+    SPORT_SYSTEM_SPECS[selected_system]["hel"] = dyn_hel
+    SPORT_SYSTEM_SPECS[selected_system]["halv"] = dyn_halv
     spec = SPORT_SYSTEM_SPECS[selected_system]
+
     n_hel_p = min(spec["hel"], n_matches)
     n_halv_p = min(spec["halv"], n_matches - n_hel_p)
     preview_base_rows = (3 ** n_hel_p) * (2 ** n_halv_p)
-    with cs3:
-        budget_kr = st.number_input("Spelbudget (kr)", min_value=1, max_value=10000, value=192 if game_type != "Topptipset" else 48, step=16, key="sport_budget_kr")
+
     with cs4:
-        calc_target_rows = spec["target"] if spec["target"] is not None else int(budget_kr)
         st.metric("Grundrader → Mål", f"{preview_base_rows} → {calc_target_rows}")
 
-    if spec["has_utg"]:
-        st.markdown("**🎯 Utgångsgrupper (Utgång 1, 2 & 3 · vardera 1 helgardering + 2 halvgarderingar)**")
-        ug1, ug2, ug3 = st.columns(3)
-        with ug1:
-            u1_range = st.slider("Utgång 1 · Min–Max träffar", 0, 3, (1, 3), key="u1_sl")
-        with ug2:
-            u2_range = st.slider("Utgång 2 · Min–Max träffar", 0, 3, (1, 3), key="u2_sl")
-        with ug3:
-            u3_range = st.slider("Utgång 3 · Min–Max träffar", 0, 3, (1, 3), key="u3_sl")
-    else:
-        u1_range = u2_range = u3_range = (0, 3)
+    st.button("⚙️ Bygg system", type="primary", key="build_sport_btn")
 
-    col_u3, col_u4, col_u5 = st.columns([1.2, 1.2, 1.2])
-    with col_u3:
-        payout_min = st.number_input("Min utdelning (kr)", min_value=0, max_value=5000000, value=15000, step=5000, key="sport_pay_min")
-    with col_u4:
-        payout_max = st.number_input("Max utdelning (kr)", min_value=1000, max_value=20000000, value=10000000, step=100000, key="sport_pay_max")
-    with col_u5:
-        st.write("")
-        st.button("⚙️ Bygg system", type="primary", key="build_sport_btn")
     plan, txt_export, base_rows, actual_rows, df_dist = generate_sport_system(
-        round_data["matches"], selected_system, calc_target_rows, u1_range, u2_range, u3_range, game_type, float(payout_min), float(payout_max)
+        round_data["matches"], selected_system, calc_target_rows, (0, 3), (0, 3), (0, 3), game_type, 0.0, 20000000.0
     )
+
 
     st.markdown(f"### 📋 {selected_round_name} · **{selected_system}**")
     st.caption(f"Grundrader (matematisk ram): **{base_rows} rader** · Efter reducering & villkor: **{actual_rows} rader ({actual_rows} kr)**")
 
-    with st.expander("📊 Utdelningsprognos & Oddsfördelning (staplar)", expanded=True):
-        st.bar_chart(df_dist, color=["#10b981", "#f97316"], height=230)
-
-    with st.expander("🔍 Analys & Info · Oddsfavoriter · Bäst & Sämst streckvärde", expanded=True):
+   
         show_val_dots = st.toggle("Visa värdeindikator på kupongen (1.10+ grön · 0.95–1.09 gul · <0.85 röd)", value=True)
         ai1, ai2, ai3 = st.columns(3)
         with ai1:
