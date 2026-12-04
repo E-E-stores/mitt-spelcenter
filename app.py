@@ -611,7 +611,8 @@ with tabs[2]:
     st.markdown(f"### 📋 {selected_round_name} · **{selected_system}**")
     st.caption(f"Grundrader (matematisk ram): **{base_rows} rader** · Efter reducering & villkor: **{actual_rows} rader ({actual_rows} kr)**")
 
-   
+       with st.expander("🔍 Analys & Info · Oddsfavoriter · Bäst & Sämst streckvärde", expanded=True):
+
         show_val_dots = st.toggle("Visa värdeindikator på kupongen (1.10+ grön · 0.95–1.09 gul · <0.85 röd)", value=True)
         ai1, ai2, ai3 = st.columns(3)
         with ai1:
