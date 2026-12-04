@@ -40,7 +40,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 SAVE_FILE = "mina_spel_resultat.json"
-HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", "Accept": "application/json"}
+HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", "Accept": "application/json", "Referer": "https://atg.se"}
 PROXIES = {
     "http": "http://djuvdbdx-rotate:j6fd2894upmq@p.webshare.io:80/",
     "https": "http://djuvdbdx-rotate:j6fd2894upmq@p.webshare.io:80/"
@@ -75,7 +75,7 @@ def fetch_atg_games(date_str):
     try:
         atg_base = "https://www." + "atg.se/services/racinginfo/v1/api"
         cal_url = f"{atg_base}/calendar/day/{date_str}"
-        r = requests.get(cal_url, headers=HEADERS, proxies=PROXIES, timeout=8)
+        r = requests.get(cal_url, headers=HEADERS, proxies=PROXIES, timeout=15)
 
         if r.status_code == 200:
             games = r.json().get("games", {})
@@ -84,7 +84,7 @@ def fetch_atg_games(date_str):
                 for g in games.get(gtype, []):
                     gid = g.get("id")
                     if gid:
-                        gr = requests.get(f"{atg_base}/games/{gid}", headers=HEADERS, proxies=PROXIES, timeout=8)
+                        gr = requests.get(f"{atg_base}/games/{gid}", headers=HEADERS, proxies=PROXIES, timeout=15)
 
                         if gr.status_code == 200:
                             races = []
