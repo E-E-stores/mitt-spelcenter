@@ -211,10 +211,22 @@ def fetch_svs_rounds():
                 {"nr": 11, "match": "Stoke – QPR", "s1": 50, "sx": 27, "s2": 23, "o1": 38, "ox": 28, "o2": 34},
                 {"nr": 12, "match": "Wolves – Southampton", "s1": 54, "sx": 26, "s2": 20, "o1": 53, "ox": 24, "o2": 23},
                 {"nr": 13, "match": "Peterborough – Oxford", "s1": 29, "sx": 28, "s2": 43, "o1": 36, "ox": 26, "o2": 38},
-            ]
-        }
-        rounds["Europatipset · Sön 6 dec (Omg 2419 · 4 Mkr Jackpot)"] = {
+            
+                rounds["Europatipset · Sön 6 dec (Omg 2419 · 4 Mkr Jackpot)"] = {
             "game_type": "Europatipset", "rows": 13,
+            "matches": [{"nr": i, "match": f"Europamatch {i}", "s1": 45 + (i % 15), "sx": 27, "s2": 28 - (i % 15), "o1": 43 + (i % 12), "ox": 28, "o2": 29 - (i % 12)} for i in range(1, 14)]
+        }
+        rounds["Topptipset · Fre 4 dec (Kväll · 250 000 kr Extra)"] = {
+            "game_type": "Topptipset", "rows": 8,
+            "matches": [{"nr": i, "match": f"Toppmatch Fredag {i}", "s1": 42 + (i % 14), "sx": 28, "s2": 30 - (i % 14), "o1": 46 + (i % 10), "ox": 27, "o2": 27 - (i % 10)} for i in range(1, 9)]
+        }
+        rounds["Topptipset · Lör 5 dec (Premier League & Championship)"] = {
+            "game_type": "Topptipset", "rows": 8,
+            "matches": [{"nr": i, "match": f"Toppmatch Lördag {i}", "s1": 52 + (i % 18), "sx": 24, "s2": 24 - (i % 18), "o1": 48 + (i % 14), "ox": 26, "o2": 26 - (i % 14)} for i in range(1, 9)]
+        }
+    return rounds, live_ok
+
+       
 SPORT_SYSTEM_SPECS = {
     "Reducera Fritt (192 rader · Tillsammansmall)": {"target": 192, "hel": 3, "halv": 6, "is_rf": True, "has_utg": True},
     "Reducera Fritt (Anpassat radantal)": {"target": None, "hel": 3, "halv": 6, "is_rf": True, "has_utg": True},
