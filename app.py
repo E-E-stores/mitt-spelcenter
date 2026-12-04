@@ -41,6 +41,10 @@ st.markdown("""
 
 SAVE_FILE = "mina_spel_resultat.json"
 HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36", "Accept": "application/json"}
+PROXIES = {
+    "http": "http://djuvdbdx-rotate:j6fd2894upmq@p.webshare.io:80/",
+    "https": "http://djuvdbdx-rotate:j6fd2894upmq@p.webshare.io:80/"
+}
 
 def load_bets():
     if os.path.exists(SAVE_FILE):
@@ -69,8 +73,10 @@ if "trav_scratched" not in st.session_state:
 @st.cache_data(ttl=300)
 def fetch_atg_games(date_str):
     try:
-        cal_url = f"https://atg.se{date_str}"
-        r = requests.get(cal_url, headers=HEADERS, timeout=6)
+        atg_base = "https://www." + "atg.se/services/racinginfo/v1/api"
+        cal_url = f"{atg_base}/calendar/day/{date_str}"
+        r = requests.get(cal_url, headers=HEADERS, proxies=PROXIES, timeout=8)
+
         if r.status_code == 200:
             games = r.json().get("games", {})
             available = {}
@@ -78,7 +84,8 @@ def fetch_atg_games(date_str):
                 for g in games.get(gtype, []):
                     gid = g.get("id")
                     if gid:
-                        gr = requests.get(f"https://atg.se{gid}", headers=HEADERS, timeout=6)
+                        gr = requests.get(f"{atg_base}/games/{gid}", headers=HEADERS, proxies=PROXIES, timeout=8)
+
                         if gr.status_code == 200:
                             races = []
                             for idx, race in enumerate(gr.json().get("races", []), start=1):
@@ -160,8 +167,10 @@ def fetch_svs_rounds():
     live_ok = False
     for prod, label in [("stryktipset", "Stryktipset"), ("europatipset", "Europatipset"), ("topptipset", "Topptipset")]:
         try:
-            url = f"https://svenskaspel.se{prod}/draws"
-            r = requests.get(url, headers=HEADERS, timeout=6)
+            svs_base = "https://api.www." + "svenskaspel.se/draw/1"
+            url = f"{svs_base}/{prod}/draws"
+            r = requests.get(url, headers=HEADERS, proxies=PROXIES, timeout=8)
+
             if r.status_code == 200:
                 for d in r.json().get("draws", []):
                     dnum = d.get("drawNumber")
