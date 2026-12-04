@@ -239,8 +239,9 @@ def fetch_svs_rounds():
 
        
 SPORT_SYSTEM_SPECS = {
-    "Reducera Fritt (192 rader · Tillsammansmall)": {"target": 192, "hel": 3, "halv": 6, "is_rf": True, "has_utg": True},
-    "Reducera Fritt (Anpassat radantal)": {"target": None, "hel": 3, "halv": 6, "is_rf": True, "has_utg": True},
+        "Reducera Fritt · 192 rader (Tillsammans · 4-6-3)": {"target": 192, "hel": 4, "halv": 6, "is_rf": True, "has_utg": True},
+    "Reducera Fritt · 192 rader (Privat · 4-6-3)": {"target": 192, "hel": 4, "halv": 6, "is_rf": True, "has_utg": True},
+    "Reducera Fritt (Anpassat radantal)": {"target": None, "hel": 4, "halv": 6, "is_rf": True, "has_utg": True},
     "R-4-4-144 (12)": {"target": 144, "hel": 4, "halv": 4, "is_rf": False, "has_utg": False},
     "R-3-3-96 (12)": {"target": 96, "hel": 3, "halv": 3, "is_rf": False, "has_utg": False},
     "R-4-3-72 (12)": {"target": 72, "hel": 4, "halv": 3, "is_rf": False, "has_utg": False},
