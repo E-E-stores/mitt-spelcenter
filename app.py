@@ -509,13 +509,14 @@ with tabs[1]:
                 is_sel = h_num in sel_map[avd_nr]
                 is_scr = h_num in scr_map[avd_nr]
                 lbl = f"̶{h_num}̶" if is_scr else f"{h_num}"
-                                if st.button(lbl, key=f"tr_{pool_key}_{avd_nr}_{h_num}", type="primary" if is_sel else "secondary", use_container_width=True):
+                if st.button(lbl, key=f"tr_{pool_key}_{avd_nr}_{h_num}", type="primary" if is_sel else "secondary", use_container_width=True):
                     if not is_scr:
                         if is_sel and len(sel_map[avd_nr]) > 1:
                             sel_map[avd_nr].remove(h_num)
                         elif not is_sel:
                             sel_map[avd_nr] = sorted(sel_map[avd_nr] + [h_num])
                         st.rerun()
+
 
         with row_cols[-1]:
             if st.button("ALLA", key=f"alla_{pool_key}_{avd_nr}", use_container_width=True):
