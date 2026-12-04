@@ -481,34 +481,49 @@ with tabs[1]:
     m3.metric("Kupongkostnad", f"{total_trav_cost:.2f} kr")
     m4.metric("Kvar till maxbudget", f"{max_insats - total_trav_cost:+.2f} kr")
 
+        hdr_cols = st.columns([1.4] + [0.65] * len(races) + [1.0])
+    hdr_cols[0].markdown(f"<div style='background:#0b4f8a;color:#fff;padding:6px 8px;border-radius:6px;font-weight:800;text-align:center;'>{gtype}<br><span style='font-size:0.75rem;font-weight:500;'>Hästar</span></div>", unsafe_allow_html=True)
+    for i, r in enumerate(races):
+        cnt = len(sel_map[i + 1])
+        hdr_cols[i + 1].markdown(f"<div style='background:#0b4f8a;color:#fff;padding:6px 4px;border-radius:6px;font-weight:800;text-align:center;'>{i+1}<br><span style='font-size:0.8rem;font-weight:600;'>{cnt}</span></div>", unsafe_allow_html=True)
+    hdr_cols[-1].markdown("<div style='background:#0b4f8a;color:#fff;padding:6px 4px;border-radius:6px;font-weight:800;text-align:center;'>Val<br><span style='font-size:0.75rem;'>Snabb</span></div>", unsafe_allow_html=True)
+
     trav_value_items = []
     for idx, r in enumerate(races):
         avd_nr = idx + 1
         horses = r["horses"]
         top_h = horses[0]
         is_trap = (top_h[2] >= 70 and (top_h[3] - top_h[2]) < 0)
-        trap_html = f"<span class='warn-70'>⚠️ >70% FÄLL-LÄGE: {top_h[0]} {top_h[1]}</span>" if is_trap else ""
+        trap_html = f"<span class='warn-70'>⚠️ >70% FÄLL-LÄGE: #{top_h[0]} {top_h[1]}</span>" if is_trap else ""
         rank_a = [str(h[0]) for h in horses if h[4] == "A"]
         rank_b = [str(h[0]) for h in horses if h[4] == "B"]
         rank_c = [str(h[0]) for h in horses if h[4] == "C"]
         pts_html = "".join([f"<span class='pt-pill-{1 if hi==0 else h[5]}'>#{h[0]} ({1 if hi==0 else h[5]}p)</span>" for hi, h in enumerate(horses)])
         for h in horses:
             trav_value_items.append({"label": f"Avd {avd_nr} #{h[0]} {h[1]}", "odds": h[6] if len(h) > 6 else 2.0, "ev": h[3] - h[2]})
-
-        st.markdown(f"<div class='card'><div><strong>Avd {avd_nr}</strong> · {r['dist']} · <strong>Uttagna: {sel_map[avd_nr]}</strong> {trap_html} · <span class='rank-pill-a'>A: {', '.join(rank_a)}</span><span class='rank-pill-b'>B: {', '.join(rank_b)}</span><span class='rank-pill-c'>C: {', '.join(rank_c)}</span></div><div style='margin-top:5px;font-size:0.84rem;'><strong>Poäng (1–3p):</strong> {pts_html}</div></div>", unsafe_allow_html=True)
-        btn_cols = st.columns(15)
+        row_cols = st.columns([1.4] + [0.65] * 15 + [1.0])
+        row_cols[0].markdown(f"<div style='background:#0b4f8a;color:#fff;padding:6px 6px;border-radius:6px;font-weight:800;text-align:center;font-size:0.85rem;'>{gtype}-{avd_nr}</div>", unsafe_allow_html=True)
         for h_num in range(1, 16):
-            with btn_cols[h_num - 1]:
+            with row_cols[h_num]:
                 is_sel = h_num in sel_map[avd_nr]
                 is_scr = h_num in scr_map[avd_nr]
-                label = f"X{h_num}" if is_scr else f"{h_num}"
-                if st.button(label, key=f"tr_{pool_key}_{avd_nr}_{h_num}", type="primary" if is_sel else "secondary", use_container_width=True):
+                lbl = f"̶{h_num}̶" if is_scr else f"{h_num}"
+                if st.button(lbl, key=f"tr_{pool_key}_{avd_nr}_{h_num}", type="primary" if is_sel else "secondary", use_container_width=True):
                     if not is_scr:
                         if is_sel and len(sel_map[avd_nr]) > 1:
                             sel_map[avd_nr].remove(h_num)
                         elif not is_sel:
                             sel_map[avd_nr] = sorted(sel_map[avd_nr] + [h_num])
                         st.rerun()
+        with row_cols[-1]:
+            if st.button("ALLA", key=f"alla_{pool_key}_{avd_nr}", use_container_width=True):
+                active_nrs = sorted([h[0] for h in horses if h[0] not in scr_map[avd_nr]])
+                sel_map[avd_nr] = active_nrs if len(sel_map[avd_nr]) < len(active_nrs) else [active_nrs[0]]
+                st.rerun()
+
+        horse_lines = " &nbsp;·&nbsp; ".join([f"<strong>#{h[0]} {h[1]}</strong> <span style='color:#475569;'>(Streck {h[2]}% | Odds {h[3]}% | EV {h[3]-h[2]:+d}%)</span>" for h in sorted(horses, key=lambda x: x[0])])
+        st.markdown(f"<div class='card' style='padding:10px 14px; margin-top:-6px; margin-bottom:10px;'><div style='display:flex; justify-content:space-between; flex-wrap:wrap; font-size:0.84rem;'><div><strong>{r['dist']}</strong> {trap_html}</div><div><span class='rank-pill-a'>A: {', '.join(rank_a)}</span><span class='rank-pill-b'>B: {', '.join(rank_b)}</span><span class='rank-pill-c'>C: {', '.join(rank_c)}</span> &nbsp;|&nbsp; {pts_html}</div></div><div style='margin-top:6px; font-size:0.83rem; line-height:1.5;'>{horse_lines}</div></div>", unsafe_allow_html=True)
+
 
     if st.button("✅ Markera som inlämnad", type="primary", key="submit_trav_btn"):
         st.session_state.submitted_bets.append({
