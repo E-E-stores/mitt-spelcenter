@@ -516,8 +516,6 @@ with tabs[1]:
                         elif not is_sel:
                             sel_map[avd_nr] = sorted(sel_map[avd_nr] + [h_num])
                         st.rerun()
-
-
         with row_cols[-1]:
             if st.button("ALLA", key=f"alla_{pool_key}_{avd_nr}", use_container_width=True):
                 active_nrs = sorted([h[0] for h in horses if h[0] not in scr_map[avd_nr]])
@@ -535,50 +533,31 @@ with tabs[1]:
             "Typ": "Trav", "Rader": final_trav_rows, "Insats (kr)": total_trav_cost, "Vinst (kr)": 0.0, "Status": "Inlämnad"
         })
         save_bets(st.session_state.submitted_bets)
-        pool_key = f"{trav_pool}_{st.session_state.trav_date}_{max_insats}"
-    if pool_key not in st.session_state.trav_selected or build_trav:
-        sel_map, scr_map = {}, {}
-        budget_rows = max(1, int(max_insats // radpris))
-        active_by_avd = {}
-        for idx, r in enumerate(races):
-            scr_list = r.get("scratched", [])
-            horses = [h for h in r["horses"] if h[0] not in scr_list]
-            active_by_avd[idx + 1] = horses
-            top_h = horses[0]
-            if top_h[2] >= 70 and (top_h[3] - top_h[2]) < 0:
-                picks = [h[0] for h in horses[1:3]]
-            elif (top_h[3] - top_h[2]) >= 4 and top_h[2] >= 40:
-                picks = [top_h[0]]
-            else:
-                picks = [h[0] for h in horses[:2]]
-            sel_map[idx + 1] = sorted(picks)
-            scr_map[idx + 1] = list(scr_list)
+        st.success("✅ Travspelet är markerat som inlämnat och sparat i Mina Spel & Resultat!")
 
-        while np.prod([max(1, len(v)) for v in sel_map.values()]) > budget_rows:
-            longest_avd = max(sel_map.keys(), key=lambda k: len(sel_map[k]))
-            if len(sel_map[longest_avd]) <= 1:
-                break
-            sel_map[longest_avd] = sel_map[longest_avd][:-1]
+    trav_prob_pairs = [(np.prod([streck_lookup[i].get(hn, 0.05) for i, hn in enumerate(c)]), np.prod([odds_lookup[i].get(hn, 0.05) for i, hn in enumerate(c)])) for c in valid_trav_combos[:2000]]
+    with st.expander("📊 Utdelningsprognos & Oddsfördelning (staplar)", expanded=True):
+        st.bar_chart(build_payout_chart(trav_prob_pairs), color=["#10b981", "#f97316"], height=220)
 
-        while True:
-            cur_rows = np.prod([max(1, len(v)) for v in sel_map.values()])
-            candidates = []
-            for avd_i, horses in active_by_avd.items():
-                rem_h = [h for h in horses if h[0] not in sel_map[avd_i] and not (h[2] >= 70 and (h[3] - h[2]) < 0)]
-                if rem_h:
-                    new_rows = cur_rows // len(sel_map[avd_i]) * (len(sel_map[avd_i]) + 1)
-                    if new_rows <= budget_rows * 1.15:
-                        next_h = rem_h[0]
-                        candidates.append((next_h[3] - next_h[2] + next_h[3] * 0.3, avd_i, next_h[0]))
-            if not candidates:
-                break
-            candidates.sort(reverse=True)
-            _, best_avd, best_h_nr = candidates[0]
-            sel_map[best_avd] = sorted(sel_map[best_avd] + [best_h_nr])
-
-        st.session_state.trav_selected[pool_key] = sel_map
-        st.session_state.trav_scratched[pool_key] = scr_map
-
+    with st.expander("🔍 Analys & Info · Oddsfavoriter · Bäst & Sämst streckvärde", expanded=True):
+        ti1, ti2, ti3 = st.columns(3)
+        with ti1:
+            st.markdown("**Största oddsfavoriterna**")
+            for x in sorted(trav_value_items, key=lambda i: i["odds"])[:3]:
+                st.write(f"{x['label']} — **{x['odds']:.2f}**")
+        with ti2:
+            st.markdown("**Bäst streckvärde (EV+)**")
+            for x in sorted(trav_value_items, key=lambda i: i["ev"], reverse=True)[:3]:
+                st.write(f"{x['label']} — **{x['ev']:+d}%**")
+        with ti3:
+            st.markdown("**Sämst streckvärde (>70% / EV-)**")
+            for x in sorted(trav_value_items, key=lambda i: i["ev"])[:3]:
+                st.write(f"{x['label']} — **{x['ev']:+d}%**")
+with tabs[2]:
+    st.subheader("⚽ Stryktipset · Europatipset · Topptipset")
+    rounds_dict, is_svs_live = fetch_svs_rounds()
+    if is_svs_live:
+        st.markdown("<span class='live-pill'>🟢 Live-data hämtad från Svenska Spel</span>", unsafe_allow_html=True)
     else:
         st.markdown("<span class='fallback-pill'>🟡 Reservläge (Svenska Spel API ej nåbart – omgångsmall laddad)</span>", unsafe_allow_html=True)
 
@@ -590,48 +569,47 @@ with tabs[1]:
     available_systems = [s for s in SPORT_SYSTEM_SPECS.keys() if not (game_type == "Topptipset" and "Reducera Fritt" in s)]
     with cs2:
         selected_system = st.selectbox("Spelsätt / Reducering", available_systems, key="sport_sys_sel")
-    base_spec = SPORT_SYSTEM_SPECS[selected_system]
-    with cs3:
-        budget_kr = st.number_input("Spelbudget (kr)", min_value=16, max_value=10000, value=192 if game_type != "Topptipset" else 48, step=16, key="sport_budget_kr")
-    calc_target_rows = base_spec["target"] if base_spec["target"] is not None else int(budget_kr)
-
-    if base_spec["target"] is None and game_type != "Topptipset":
-        if budget_kr <= 64:
-            dyn_hel, dyn_halv = 2, 5
-        elif budget_kr <= 128:
-            dyn_hel, dyn_halv = 3, 6
-        elif budget_kr <= 256:
-            dyn_hel, dyn_halv = 4, 6
-        elif budget_kr <= 512:
-            dyn_hel, dyn_halv = 5, 6
-        else:
-            dyn_hel, dyn_halv = 6, 6
-    else:
-        dyn_hel, dyn_halv = base_spec["hel"], base_spec["halv"]
-
-    SPORT_SYSTEM_SPECS[selected_system]["hel"] = dyn_hel
-    SPORT_SYSTEM_SPECS[selected_system]["halv"] = dyn_halv
     spec = SPORT_SYSTEM_SPECS[selected_system]
-
     n_hel_p = min(spec["hel"], n_matches)
     n_halv_p = min(spec["halv"], n_matches - n_hel_p)
     preview_base_rows = (3 ** n_hel_p) * (2 ** n_halv_p)
-
+    with cs3:
+        budget_kr = st.number_input("Spelbudget (kr)", min_value=1, max_value=10000, value=192 if game_type != "Topptipset" else 48, step=16, key="sport_budget_kr")
     with cs4:
+        calc_target_rows = spec["target"] if spec["target"] is not None else int(budget_kr)
         st.metric("Grundrader → Mål", f"{preview_base_rows} → {calc_target_rows}")
 
-    st.button("⚙️ Bygg system", type="primary", key="build_sport_btn")
+    if spec["has_utg"]:
+        st.markdown("**🎯 Utgångsgrupper (Utgång 1, 2 & 3 · vardera 1 helgardering + 2 halvgarderingar)**")
+        ug1, ug2, ug3 = st.columns(3)
+        with ug1:
+            u1_range = st.slider("Utgång 1 · Min–Max träffar", 0, 3, (1, 3), key="u1_sl")
+        with ug2:
+            u2_range = st.slider("Utgång 2 · Min–Max träffar", 0, 3, (1, 3), key="u2_sl")
+        with ug3:
+            u3_range = st.slider("Utgång 3 · Min–Max träffar", 0, 3, (1, 3), key="u3_sl")
+    else:
+        u1_range = u2_range = u3_range = (0, 3)
 
+    col_u3, col_u4, col_u5 = st.columns([1.2, 1.2, 1.2])
+    with col_u3:
+        payout_min = st.number_input("Min utdelning (kr)", min_value=0, max_value=5000000, value=15000, step=5000, key="sport_pay_min")
+    with col_u4:
+        payout_max = st.number_input("Max utdelning (kr)", min_value=1000, max_value=20000000, value=10000000, step=100000, key="sport_pay_max")
+    with col_u5:
+        st.write("")
+        st.button("⚙️ Bygg system", type="primary", key="build_sport_btn")
     plan, txt_export, base_rows, actual_rows, df_dist = generate_sport_system(
-        round_data["matches"], selected_system, calc_target_rows, (0, 3), (0, 3), (0, 3), game_type, 0.0, 20000000.0
+        round_data["matches"], selected_system, calc_target_rows, u1_range, u2_range, u3_range, game_type, float(payout_min), float(payout_max)
     )
-
 
     st.markdown(f"### 📋 {selected_round_name} · **{selected_system}**")
     st.caption(f"Grundrader (matematisk ram): **{base_rows} rader** · Efter reducering & villkor: **{actual_rows} rader ({actual_rows} kr)**")
 
-    with st.expander("🔍 Analys & Info · Oddsfavoriter · Bäst & Sämst streckvärde", expanded=True):
+    with st.expander("📊 Utdelningsprognos & Oddsfördelning (staplar)", expanded=True):
+        st.bar_chart(df_dist, color=["#10b981", "#f97316"], height=230)
 
+    with st.expander("🔍 Analys & Info · Oddsfavoriter · Bäst & Sämst streckvärde", expanded=True):
         show_val_dots = st.toggle("Visa värdeindikator på kupongen (1.10+ grön · 0.95–1.09 gul · <0.85 röd)", value=True)
         ai1, ai2, ai3 = st.columns(3)
         with ai1:
