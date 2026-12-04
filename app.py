@@ -211,8 +211,9 @@ def fetch_svs_rounds():
                 {"nr": 11, "match": "Stoke – QPR", "s1": 50, "sx": 27, "s2": 23, "o1": 38, "ox": 28, "o2": 34},
                 {"nr": 12, "match": "Wolves – Southampton", "s1": 54, "sx": 26, "s2": 20, "o1": 53, "ox": 24, "o2": 23},
                 {"nr": 13, "match": "Peterborough – Oxford", "s1": 29, "sx": 28, "s2": 43, "o1": 36, "ox": 26, "o2": 38},
-            
-                rounds["Europatipset · Sön 6 dec (Omg 2419 · 4 Mkr Jackpot)"] = {
+                       ]
+        }
+        rounds["Europatipset · Sön 6 dec (Omg 2419 · 4 Mkr Jackpot)"] = {
             "game_type": "Europatipset", "rows": 13,
             "matches": [{"nr": i, "match": f"Europamatch {i}", "s1": 45 + (i % 15), "sx": 27, "s2": 28 - (i % 15), "o1": 43 + (i % 12), "ox": 28, "o2": 29 - (i % 12)} for i in range(1, 14)]
         }
@@ -224,6 +225,7 @@ def fetch_svs_rounds():
             "game_type": "Topptipset", "rows": 8,
             "matches": [{"nr": i, "match": f"Toppmatch Lördag {i}", "s1": 52 + (i % 18), "sx": 24, "s2": 24 - (i % 18), "o1": 48 + (i % 14), "ox": 26, "o2": 26 - (i % 14)} for i in range(1, 9)]
         }
+
     return rounds, live_ok
 
        
@@ -604,7 +606,11 @@ with tabs[2]:
         trap_badge = f"<span class='warn-70'>⚠️ {row['trap_label']}</span>" if row["trap"] else ""
         c1.markdown(f"{val_dot}**{row['nr']}. {row['match']}** {trap_badge}", unsafe_allow_html=True)
         c2.caption(f"S: {row['streck_str']} | O: {row['odds_str']}")
-        pills_html = "".join([f"<span class='{'sign-active' if s in row['chosen'] else 'sign-inactive'}'>{f'{s} · {row[\"rf\"][s]}%' if spec['is_rf'] else s}</span>" for s in ["1", "X", "2"]])
+               pills_html = ""
+        for s in ["1", "X", "2"]:
+            cls = "sign-active" if s in row["chosen"] else "sign-inactive"
+            lbl = f"{s} · {row['rf'][s]}%" if spec["is_rf"] else s
+            pills_html += f"<span class='{cls}'>{lbl}</span>"
         c3.markdown(pills_html, unsafe_allow_html=True)
         if spec["has_utg"]:
             utg_disp = f"{row['utg_group']}: {row['utg']}" if row["utg_group"] != "–" else f"Spik: {row['utg']}"
