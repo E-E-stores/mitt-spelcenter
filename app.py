@@ -357,7 +357,7 @@ def fetch_svs_rounds():
     rounds = {}
     live_ok = False
     for prod, label in [("stryktipset", "Stryktipset"), ("europatipset", "Europatipset"), ("topptipset", "Topptipset")]:
-                urls = [
+        urls = [
             "https://api.spela." + f"svenskaspel.se/draw/1/{prod}/draws",
             "https://api.www." + f"svenskaspel.se/draw/1/{prod}/draws"
         ]
