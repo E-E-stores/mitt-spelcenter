@@ -777,9 +777,12 @@ def fetch_kambi_live_pool(sport_key="football", count=5):
     except Exception:
         return []
         
-    def parse_atg_game_json(gjson, fallback_date=None):
+            return []
+
+def parse_atg_game_json(gjson, fallback_date=None):
     if not isinstance(gjson, dict) or not gjson.get("races"):
         return None
+
     raw_races = gjson["races"]
     gid = str(gjson.get("id") or "ATG_MOBIL")
     gtype = next((gt for gt in ["V85", "V75", "V86", "GS75", "V64", "V65", "V5", "V4", "V3"] if gt in gid.upper()), "V75")
