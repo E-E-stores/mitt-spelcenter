@@ -918,7 +918,8 @@ with tabs[2]:
             pills_html += f"<span class='{cls}'>{lbl}</span>"
         c3.markdown(pills_html, unsafe_allow_html=True)
 
-        i        if spec["mode"] in ("joker", "rf", "topp"):
+            if spec["mode"] in ("joker", "rf", "topp"):
+
             if row["utg_group"] == "Fri hel":
                 utg_disp = "Fri hel (1X2)"
             elif row["utg_group"] != "–":
