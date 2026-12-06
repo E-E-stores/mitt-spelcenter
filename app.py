@@ -425,7 +425,7 @@ def load_fd_form_map():
     season = f"{sy % 100:02d}{(sy + 1) % 100:02d}"
     team_games = {}
     for div in ("E0", "E1", "E2", "SP1", "SP2", "D1", "D2", "I1", "I2", "F1", "F2"):
-                r = smart_get(f"https://football-data.co.uk{season}/{div}.csv", timeout=10)
+        r = smart_get(f"https://football-data.co.uk{season}/{div}.csv", timeout=10)
 
         if r is None:
             continue
