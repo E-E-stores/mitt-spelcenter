@@ -1177,6 +1177,9 @@ def auto_fill_football_selections(analyses: list[dict], model: str, target_rows:
 def render_football_tab():
     st.markdown("### ⚽ Fotboll · Svenska Spel")
     init_shared_date()
+    with st.expander("📋 Klistra in kupong från SvenskaSpel.se (Ctrl + V)", expanded=False):
+        football_pasted_text = st.text_area("Klistra in hela kupongtexten – även om lagnamn och procent ligger på separata rader", height=150, key="fb_pasted_coupon_text")
+    pasted_football_matches = parse_pasted_atg_matches(football_pasted_text) if football_pasted_text.strip() else []
     model_options=["Standard (Valfri budget)","Jokersystemet 4-6-3 (192 rader)","Reducera Fritt 1/X/2 % (192 rader)","Topptipset Reducerat (16 rader)","Matematiskt system"]+list(R_SYSTEMS)+list(U_SYSTEMS)
     if "fb_budget_stake" not in st.session_state: st.session_state["fb_budget_stake"]=192.0
     if "fb_budget_rows" not in st.session_state: st.session_state["fb_budget_rows"]=192
@@ -1236,6 +1239,13 @@ def render_football_tab():
                 pass
             st.rerun()
 
+    # A pasted coupon is a standalone fallback/override when the cloud API is blocked.
+    if pasted_football_matches:
+        pasted_draw_matches = [{"home": m["home"], "away": m["away"], "odds": {}, "folk": {}, "raw": m.get("raw", {})}
+                               for m in pasted_football_matches]
+        draw = {"draw_number": "pasted", "draw_date": day_string, "label": "Inklistrad reservkupong",
+                "matches": pasted_draw_matches, "draw_state": "Inklistrad"}
+        st.info(f"Använder {len(pasted_draw_matches)} matcher från inklistrad reservkupong. Saknade odds redovisas inte som verifierat spelvärde.")
     if error:
         st.warning("Svenska Spels live-data kunde inte hämtas: "+str(error))
     if source:
@@ -1350,15 +1360,14 @@ def render_football_tab():
 # ------------------------------ Kambi / Daily 5 -------------------------------
 @st.cache_data(ttl=90, show_spinner=False)
 def fetch_kambi(sport: str):
-    """Try current public Kambi endpoints in priority order; return the first usable payload."""
+    """Fetch Kambi's Unibet Sweden feed, then live-open, then ESPN fixtures as a no-odds fallback."""
     if sport not in ("football", "ice_hockey"):
         return None, f"Okänd Kambi-sport: {sport}"
     expected_group = "Football" if sport == "football" else "Ice Hockey"
-    base = "https://eu-offering-api.kambicdn.com/offering/v2018/atg"
+    base = "https://eu-offering-api.kambicdn.com/offering/v2018/ubse"
     endpoints = [
-        (f"{base}/listView/{sport}/all/all/all/starting-within.json?lang=sv_SE&market=SE&client_id=2&channel_id=1&includeParticipants=true", "starting-within"),
+        (f"{base}/listView/{sport}/all/all/all/matches.json?lang=sv_SE&market=SE&client_id=2&channel_id=1&useCombined=true", "matches"),
         (f"{base}/event/live/open.json?lang=sv_SE&market=SE&client_id=2&channel_id=1", "live-open"),
-        (f"{base}/betoffer/group/{'1000093190' if sport == 'football' else '1000093191'}.json?lang=sv_SE&market=SE&client_id=2&channel_id=1", "betoffer-group"),
     ]
     errors = []
     session = http_session()
@@ -1369,36 +1378,52 @@ def fetch_kambi(sport: str):
             if response.status_code < 200 or response.status_code >= 300:
                 errors.append(f"{source}: HTTP {response.status_code} · {(response.text or '')[:160]}")
                 continue
-            try:
-                payload = response.json()
-            except Exception as exc:
-                errors.append(f"{source}: ogiltig JSON ({type(exc).__name__})")
-                continue
+            payload = response.json()
             if source == "live-open":
-                # Restrict live feed to the requested sport group; accept common Kambi nesting.
                 grouped = []
                 for node in walk_dicts(payload):
                     group = node.get("group") or node.get("groupName") or node.get("sport")
                     event = node.get("event") if isinstance(node.get("event"), dict) else node
-                    if isinstance(group, dict): group = group.get("name") or group.get("englishName")
+                    if isinstance(group, dict):
+                        group = group.get("name") or group.get("englishName")
                     if clean(group).casefold() == expected_group.casefold() and (event.get("eventId") or event.get("id") or event.get("name")):
                         grouped.append(event)
-                if grouped:
-                    payload = {"events": grouped}
-                else:
+                if not grouped:
                     errors.append(f"{source}: inga event i gruppen {expected_group}")
                     continue
-            # A payload is considered usable when the existing normalizer finds events.
-            try:
-                normalized = parse_kambi(payload, "Hockey" if sport == "ice_hockey" else "Fotboll")
-            except Exception:
-                normalized = []
+                payload = {"events": grouped}
+            normalized = parse_kambi(payload, "Hockey" if sport == "ice_hockey" else "Fotboll")
             if normalized:
                 return payload, None
             errors.append(f"{source}: HTTP 200 men inga matcher kunde tolkas")
         except Exception as exc:
             errors.append(f"{source}: {type(exc).__name__}: {exc}")
-    return None, "; ".join(errors) if errors else "Kambi returnerade inga matcher från tillgängliga endpoints."
+
+    # ESPN supplies real fixtures if Kambi is unavailable. It generally does not
+    # provide the required Swedish bookmaker prices, so those remain explicitly absent.
+    try:
+        espn_url = ("https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard"
+                    if sport == "ice_hockey" else
+                    "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1/scoreboard")
+        response = session.get(espn_url, timeout=12, headers=headers)
+        if response.status_code == 200:
+            data = response.json()
+            events = []
+            for item in data.get("events", []) if isinstance(data, dict) else []:
+                competitions = item.get("competitions") or []
+                competitors = competitions[0].get("competitors", []) if competitions else []
+                home = next((c.get("team", {}).get("displayName") for c in competitors if c.get("homeAway") == "home"), "")
+                away = next((c.get("team", {}).get("displayName") for c in competitors if c.get("homeAway") == "away"), "")
+                if home and away:
+                    events.append({"id": item.get("id"), "eventId": item.get("id"), "name": f"{home} - {away}",
+                                   "homeName": home, "awayName": away, "start": item.get("date"), "participants": []})
+            if events:
+                return {"events": events}, "Kambi saknas; visar riktiga matcher från ESPN. Odds saknas och EV är därför inte verifierat."
+        else:
+            errors.append(f"ESPN fallback: HTTP {response.status_code}")
+    except Exception as exc:
+        errors.append(f"ESPN fallback: {type(exc).__name__}: {exc}")
+    return None, "; ".join(errors) if errors else "Kambi och ESPN returnerade inga matcher."
 
 
 def _kambi_decimal_odds(value: Any) -> float:
@@ -1538,45 +1563,84 @@ def beam_coupon(match_models: list[dict], row_budget: int, max_xo: int, beam_wid
     return [[match_models[i]["labels"][j] for j in chosen] for i,chosen in enumerate(picks)],rows
 
 
+def _clean_pasted_coupon_line(value: str) -> str:
+    line = clean(value).strip(" |\t")
+    line = re.sub(r"^\s*\d{1,2}[.)]\s*", "", line)
+    line = re.sub(r"\d{1,3}(?:[,.]\d{1,2})?\s*%", " ", line)
+    line = re.sub(r"\s+", " ", line).strip(" -–—|:")
+    if not line:
+        return ""
+    low = line.casefold()
+    if low.startswith("flag of ") or low in {"daily 5", "big 9", "spelstopp", "hemmalag", "bortalag", "1", "2", "3", "4", "5", "6", "7", "8", "9"}:
+        return ""
+    if re.fullmatch(r"\d{1,2}:\d{2}", line) or re.fullmatch(r"\d{1,2}[./-]\d{1,2}([./-]\d{2,4})?", line):
+        return ""
+    if any(token in low for token in ("spelstopp", "daily 5", "big 9", "flag of ", "kupong", "fotboll", "hockey")):
+        return ""
+    if low in {"spain", "spanien", "england", "italy", "italien", "germany", "tyskland", "france", "frankrike"}:
+        return ""
+    if any(token in low for token in ("league", "liga", "bundesliga", "premier division", "championship", "serie a", "serie b", "allsvenskan", "superettan", "copa del", "fa cup")):
+        return ""
+    return line
+
+
 def parse_pasted_atg_matches(text: str) -> list[dict]:
-    """Extract match names from copied ATG coupon text when Kambi has no feed."""
-    found = []
-    seen = set()
-    for raw_line in (text or "").splitlines():
-        line = clean(raw_line)
-        if not line or len(line) > 240:
+    """Parse ATG Ctrl+A/Ctrl+C text, including teams and percentages on separate lines."""
+    found, seen = [], set()
+    lines = [clean(x) for x in (text or "").splitlines()]
+    # First handle explicit single-line fixtures.
+    team_candidates = []
+    for raw in lines:
+        line = _clean_pasted_coupon_line(raw)
+        if not line:
             continue
-        # Accept the common copied forms: "Home - Away", "Home – Away", and "Home vs Away".
-        match = re.search(r"(?:^|\b\d{1,2}[.)]?\s*)(.+?)\s+(?:–|—|\-|vs\.?|v)\s+(.+?)(?=\s+\d{1,3}(?:[,.]\d+)?\s*%|$)", line, re.I)
-        if not match:
+        explicit = re.search(r"^(.+?)\s+(?:–|—|\-|vs\.?|v)\s+(.+?)$", line, re.I)
+        if explicit:
+            home, away = clean(explicit.group(1)), clean(explicit.group(2))
+            if len(home) >= 2 and len(away) >= 2:
+                key=(home.casefold(),away.casefold())
+                if key not in seen:
+                    seen.add(key)
+                    found.append({"id":f"pasted-{len(found)+1}","name":f"{home} – {away}","home":home,"away":away,
+                                  "start":None,"odds_1x2":[0.0,0.0,0.0],"over_odds":0.0,"under_odds":0.0,
+                                  "raw":{"source":"ATG pasted coupon"},"market_available":False})
             continue
-        home, away = clean(match.group(1)), clean(match.group(2))
-        home = re.sub(r"^\d{1,2}[.)]?\s*", "", home)
-        away = re.sub(r"\s+\d{1,3}(?:[,.]\d+)?\s*%.*$", "", away).strip()
-        if len(home) < 2 or len(away) < 2 or len(home) > 80 or len(away) > 80:
+        # Ignore numeric percentage rows and common UI labels; retain plausible team/club names.
+        if re.search(r"%|\d", line) or len(line) > 70:
             continue
-        key = (home.casefold(), away.casefold())
+        team_candidates.append(line)
+
+    # ATG's copied page often places home and away team names on adjacent lines.
+    # Pair sequential candidates; skip duplicates already parsed from explicit fixtures.
+    for pos in range(0, len(team_candidates)-1, 2):
+        home, away = team_candidates[pos], team_candidates[pos+1]
+        if home.casefold() in {"hemma", "borta", "hemma lag", "borta lag"} or away.casefold() in {"hemma", "borta"}:
+            continue
+        key=(home.casefold(),away.casefold())
         if key in seen:
             continue
         seen.add(key)
-        found.append({"id": f"pasted-{len(found)+1}", "name": f"{home} – {away}", "home": home, "away": away,
-                      "start": None, "odds_1x2": [0.0, 0.0, 0.0], "over_odds": 0.0, "under_odds": 0.0,
-                      "raw": {"source": "ATG pasted coupon"}, "market_available": False})
+        found.append({"id":f"pasted-{len(found)+1}","name":f"{home} – {away}","home":home,"away":away,
+                      "start":None,"odds_1x2":[0.0,0.0,0.0],"over_odds":0.0,"under_odds":0.0,
+                      "raw":{"source":"ATG pasted coupon"},"market_available":False})
     return found
 
 
 def parse_atg_coupon_text(text: str, matches: list[dict]) -> dict:
-    """Extract team-line percentage hints from pasted ATG coupon text and match by names."""
-    parsed={}
+    """Extract three-way percentages by match order, including separate percentage lines."""
+    if not text or not matches:
+        return {}
+    all_values=[]
     for line in (text or "").splitlines():
-        pct=re.findall(r"(\d{1,3}(?:[,.]\d{1,2})?)\s*%",line)
-        if not pct: continue
-        lower=line.casefold()
-        for idx,m in enumerate(matches):
-            if m.get("home","").casefold() in lower and m.get("away","").casefold() in lower:
-                vals=[sf(x) for x in pct[:3]]
-                if len(vals)==3: parsed[idx]=exact_percentages(vals)
-    return parsed
+        values=re.findall(r"(?<![\w])([0-9]{1,3}(?:[,.][0-9]{1,2})?)\s*%",line)
+        if values:
+            all_values.extend(sf(x) for x in values)
+    result={}
+    for idx in range(min(len(matches),len(all_values)//3)):
+        triple=all_values[idx*3:idx*3+3]
+        if len(triple)==3 and sum(triple)>0:
+            result[idx]=exact_percentages(triple)
+    return result
 
 
 def empty_net_adjusted_total(base_expected_goals: float, trailing_empty_net_factor: float = 0.12) -> float:
