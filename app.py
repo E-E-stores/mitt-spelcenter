@@ -319,8 +319,8 @@ def get_trav_fallback(date_str):
     }
 SPORT_SYSTEM_SPECS = {
     "Jokersystemet (3 × [1 Hel + 2 Halv], Min 2 – Max 2)": {"target": 192, "hel": 4, "halv": 6, "mode": "joker"},
-    "Reducera Fritt (192 rader · Ombud / Tillsammans)": {"target": 192, "hel": 3, "halv": 6, "mode": "rf"},
-    "Reducera Fritt (Anpassad insats)": {"target": None, "hel": 3, "halv": 6, "mode": "rf"},
+    "Reducera Fritt (192 rader · Ombud / Tillsammans)": {"target": 192, "hel": 4, "halv": 6, "mode": "rf"},
+    "Reducera Fritt (Anpassad insats)": {"target": None, "hel": 4, "halv": 6, "mode": "rf"},
     "R 4-0-16 (12 rätt)": {"target": 16, "hel": 4, "halv": 0, "mode": "ru"},
     "R 0-7-16 (12 rätt)": {"target": 16, "hel": 0, "halv": 7, "mode": "ru"},
     "R 3-3-24 (12 rätt)": {"target": 24, "hel": 3, "halv": 3, "mode": "ru"},
@@ -455,9 +455,13 @@ def get_svs_fallback():
     }
 def generate_sport_system(matches, system_name, target_rows, u1_r, u2_r, u3_r, game_type):
     spec = SPORT_SYSTEM_SPECS[system_name]
-    n_m = len(matches)
-    n_hel = min(spec["hel"], n_m)
-    n_halv = min(spec["halv"], n_m - n_hel)
+       mode = spec["mode"]
+    if mode in ("joker", "rf") and n_m >= 13 and (spec["target"] == 192 or (target_rows is not None and target_rows >= 192)):
+        n_hel, n_halv = 4, 6
+    else:
+        n_hel = min(spec["hel"], n_m)
+        n_halv = min(spec["halv"], n_m - n_hel)
+
     mode = spec["mode"]
 
     analyses = []
@@ -501,8 +505,9 @@ def generate_sport_system(matches, system_name, target_rows, u1_r, u2_r, u3_r, g
         if g_nr - 1 < len(hel_sorted):
             utg_grp_map[hel_sorted[g_nr - 1]] = f"Utgång {g_nr}"
         for h_i in halv_sorted[(g_nr - 1) * 2: g_nr * 2]:
-            utg_grp_map[h_i] = f"Utgång {g_nr}"
-    plan, sign_sets = [], []
+                for extra_hel in hel_sorted[3:]:
+        utg_grp_map[extra_hel] = "Fri hel"
+
     grp_fav_count = {"Utgång 1": 0, "Utgång 2": 0, "Utgång 3": 0}
 
     for i, item in enumerate(analyses):
@@ -913,9 +918,15 @@ with tabs[2]:
             pills_html += f"<span class='{cls}'>{lbl}</span>"
         c3.markdown(pills_html, unsafe_allow_html=True)
 
-        if spec["mode"] in ("joker", "rf", "topp"):
-            utg_disp = f"{row['utg_group']}: {row['utg']}" if row["utg_group"] != "–" else f"Spik: {row['utg']}"
+        i        if spec["mode"] in ("joker", "rf", "topp"):
+            if row["utg_group"] == "Fri hel":
+                utg_disp = "Fri hel (1X2)"
+            elif row["utg_group"] != "–":
+                utg_disp = f"{row['utg_group']}: {row['utg']}"
+            else:
+                utg_disp = f"Spik: {row['utg']}"
             c4.markdown(f"<span class='utg-box'>{utg_disp}</span>", unsafe_allow_html=True)
+
         else:
             c4.caption(f"Värdekvot: {row['val_ratio']:.2f}")
         c5.markdown(f"**{row['best_ev']}**")
