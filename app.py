@@ -7,8 +7,7 @@ import os
 import re
 import math
 import requests
-from datetime import datetime, timedelta, timezone
-from zoneinfo import ZoneInfo
+from datetime import datetime, timedelta
 
 st.set_page_config(page_title="Spel-AI Pro 4.0 | Analys, kupong och historik", page_icon="🏆", layout="wide", initial_sidebar_state="collapsed")
 
@@ -54,252 +53,23 @@ HEADERS = {
     "Accept-Language": "sv-SE,sv;q=0.9,en;q=0.8",
     "Referer": "https://www." + "atg.se/"
 }
-_P_USER = "djuvdbdx-rotate:j6fd2894upmq"
+_P_USER = "juvdbdx-rotate:j6fd2894upmq"
 _P_HOST = "p.webshare.io:80"
 PROXIES = {
     "http": "http://" + _P_USER + "@" + _P_HOST + "/",
     "https": "http://" + _P_USER + "@" + _P_HOST + "/"
 }
 
-def load_bets():
-    if os.path.exists(SAVE_FILE):
+def smart_get(url, timeout=15):
+    for prx in (PROXIES, None):
         try:
-            with open(SAVE_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
+            r = requests.get(url, headers=HEADERS, proxies=prx, timeout=timeout)
+            if r.status_code == 200:
+                return r
         except Exception:
-            return []
-    return []
+            pass
+    return None
 
-def save_bets(bets_list):
-    try:
-        with open(SAVE_FILE, "w", encoding="utf-8") as f:
-            json.dump(bets_list, f, ensure_ascii=False, indent=2)
-    except Exception:
-        pass
-
-for k, v in [("submitted_bets", load_bets()), ("trav_date", datetime.now().strftime("%Y-%m-%d")), ("trav_selected", {}), ("trav_scratched", {}), ("trav_locked", {})]:
-    if k not in st.session_state:
-        st.session_state[k] = v
-
-def balanced_3factor_score(prob_odds, prob_form, prob_streck):
-    p_o, p_f, p_s = max(0.005, float(prob_odds)), max(0.005, float(prob_form)), max(0.005, float(prob_streck))
-    ev_comp = max(0.005, min(0.95, p_o + (p_o - p_s) * 0.85))
-    return max(0.005, 0.45 * p_o + 0.30 * p_f + 0.25 * ev_comp)
-TRAV_RADPRISER = {
-    "V85": 0.60, "V75": 0.60, "V86": 0.25, "V64": 1.00,
-    "V65": 1.00, "GS75": 1.00, "V5": 1.00, "V4": 2.00, "V3": 10.00
-}
-OPEN_STRETCH_BANOR = {"åby", "aby", "axevalla"}
-
-def benter_log_blend(p_form, p_mkt, alpha=0.55, beta=0.45):
-    eps = 1e-9
-    pa = np.clip(np.asarray(p_form, dtype=float) / max(float(np.sum(p_form)), eps), eps, 1.0)
-    pm = np.clip(np.asarray(p_mkt, dtype=float) / max(float(np.sum(p_mkt)), eps), eps, 1.0)
-    logits = (alpha * np.log(pa) + beta * np.log(pm)) / (alpha + beta)
-    logits -= np.max(logits)
-    probs = np.exp(logits)
-    return probs / np.sum(probs)
-
-def trav_form_och_forutsattningar(hast, lopp):
-    score = 0.0
-    tags = []
-    bana = str(lopp.get("track", "")).strip().lower()
-    has_open_stretch = any(b in bana for b in OPEN_STRETCH_BANOR)
-    spur = int(hast.get("spar", hast.get("nr", 99)))
-    auto = bool(lopp.get("auto", True))
-    distance = int(lopp.get("distance", 2140))
-
-    if auto:
-        base_spur = {4: 0.016, 5: 0.026, 6: 0.020}.get(spur, 0.0)
-        if spur == 9:
-            base_spur -= 0.024
-        if distance <= 1640 and spur >= 10:
-            base_spur -= 0.032
-        if distance <= 1640 and spur == 1 and has_open_stretch:
-            if hast.get("win_pct", 0) < 22.0:
-                base_spur -= 0.020
-                tags.append("Sårbar spets Åby/Axevalla")
-            else:
-                base_spur += 0.016
-                tags.append("Spetsgaranti + Open Stretch")
-    else:
-        base_spur = {1: 0.016, 3: 0.016, 6: 0.012, 7: 0.012}.get(spur, 0.0)
-        if spur in (2, 4, 5):
-            base_spur -= 0.014
-
-    if has_open_stretch and distance >= 2140 and spur in (1, 8, 9, 10, 14, 15):
-        base_spur += 0.024
-        tags.append("Open Stretch-gynnad")
-
-    score += base_spur
-
-    win_pct = float(hast.get("win_pct", 10.0))
-    kusk_pct = float(hast.get("kusk_pct", 10.0))
-    intjanat = float(hast.get("intjanat", 0.0))
-    if intjanat >= 25000:
-        score += 0.022
-        tags.append("Hög klass")
-    if win_pct >= 25.0:
-        score += 0.026
-        tags.append("Stark segerprofil")
-    elif win_pct < 8.0 and hast.get("starts", 0) >= 8:
-        score -= 0.020
-        tags.append("Få segrar")
-    if kusk_pct >= 16.0:
-        score += 0.015
-        tags.append("Toppkusk")
-
-    recent = hast.get("recent_starts", [])
-    if recent:
-        old_spurs = [int(x.get("postPosition", 0)) for x in recent[:5] if x.get("postPosition")]
-        if old_spurs and min(old_spurs) >= 8 and 1 <= spur <= 6:
-            score += 0.025
-            tags.append("Dold form (spårförbättring)")
-
-    barfota = int(hast.get("barfota", 0))
-    if barfota == 2:
-        score += 0.020
-        tags.append("Barfota runt om")
-    elif barfota == 1:
-        score += 0.010
-        tags.append("Barfota fram/bak")
-
-    sulky = str(hast.get("sulky", "")).lower()
-    if auto and any(x in sulky for x in ("american", "amerikansk", "jänk")):
-        score += 0.014
-        tags.append("Jänkarvagn")
-
-    return max(0.82, min(1.24, 1.0 + score)), tags
-
-def is_safe_trav_spike(horse, race_dist_txt=""):
-    odds_p = float(horse.get("odds_prob", 0))
-    ev = float(horse.get("ev", -99))
-    spar = int(horse.get("spar", 99))
-    vulnerable = ("1640m" in race_dist_txt and spar >= 10) or ("Sårbar spets" in " ".join(horse.get("tags", [])))
-    return (odds_p >= 33.0) and (ev >= -2.0) and (not vulnerable)
-
-def generate_trav_comment(race, selected_nrs):
-    horses = [h for h in race["horses"] if not h["scratched"]]
-    sel_horses = [h for h in horses if h["nr"] in selected_nrs]
-    top_h = horses[0]
-    if len(sel_horses) == 1:
-        sp = sel_horses[0]
-        tag_str = f" ({', '.join(sp['tags'][:2])})" if sp["tags"] else ""
-        return f"Spik på #{sp['nr']} {sp['namn']} med {sp['odds_prob']:.0f}% verklig vinstchans och {sp['ev']:+.1f}% EV{tag_str}."
-    if top_h["streck"] >= 68 and top_h["ev"] <= -10 and top_h["nr"] not in selected_nrs:
-        return f"Fäller överspelade #{top_h['nr']} {top_h['namn']} ({top_h['streck']:.0f}% streck, {top_h['ev']:+.0f}% EV) och låser på {', '.join('#'+str(h['nr'])+' '+h['namn'] for h in sel_horses)}."
-    names = ", ".join(f"#{h['nr']} {h['namn']}" for h in sel_horses[:3])
-    extra = f" samt {len(sel_horses)-3} drag" if len(sel_horses) > 3 else ""
-    return f"Garderar med {names}{extra} där 3-faktormodellen ser starkast kombination av form och spelvärde."
-@st.cache_data(ttl=240)
-def fetch_atg_games(date_str):
-    available = {}
-    veckodagar = ["Mån", "Tis", "Ons", "Tor", "Fre", "Lör", "Sön"]
-    try:
-        base_dt = datetime.strptime(date_str[:10], "%Y-%m-%d")
-    except Exception:
-        base_dt = datetime.now()
-
-    try:
-        atg_base = "https://www." + "atg.se/services/racinginfo/v1/api"
-        for day_offset in range(7):
-            cur_dt = base_dt + timedelta(days=day_offset)
-            cur_str = cur_dt.strftime("%Y-%m-%d")
-            dag_lbl = veckodagar[cur_dt.weekday()]
-            r = requests.get(f"{atg_base}/calendar/day/{cur_str}", headers=HEADERS, proxies=PROXIES, timeout=10)
-            if r.status_code != 200:
-                continue
-            games = r.json().get("games", {})
-            for gtype in ["V85", "V75", "V86", "GS75", "V64", "V65", "V5", "V4", "V3"]:
-                for g in games.get(gtype, []):
-                    gid = g.get("id")
-                    if not gid:
-                        continue
-                    gr = requests.get(f"{atg_base}/games/{gid}", headers=HEADERS, proxies=PROXIES, timeout=10)
-                    if gr.status_code != 200:
-                        continue
-                    gjson = gr.json()
-                    races = []
-                    for idx, race in enumerate(gjson.get("races", []), start=1):
-                        track_name = (race.get("track") or {}).get("name") or (g.get("track") or {}).get("name") or "ATG"
-                        distance = int(race.get("distance") or 2140)
-                        start_method = "Auto" if race.get("startMethod") == "auto" else "Volt"
-                        lopp_info = {"track": track_name, "distance": distance, "auto": (start_method == "Auto")}
-                        r_month = cur_dt.month
-                        country = str((race.get("track") or {}).get("countryCode") or "SE").upper()
-                        barfota_forbud = (country in ("SE", "SWE") and r_month in (12, 1, 2))
-
-                        raw_horses, scratched_nrs = [], []
-                        for s in race.get("starts", []):
-                            nr = int(s.get("number", 0))
-                            spar = int(s.get("postPosition", nr))
-                            hname = s.get("horse", {}).get("name", f"Häst {nr}")
-                            kusk = " ".join(str(s.get("driver", {}).get(k, "")) for k in ("firstName", "lastName")).strip()
-                            is_scr = bool(s.get("scratched", False))
-                            if is_scr:
-                                scratched_nrs.append(nr)
-                            pools = s.get("pools", {})
-                            g_pool = pools.get(gtype, {}) or next(iter(pools.values()), {})
-                            streck_pct = max(0.5, (g_pool.get("betDistribution", 0) or 0) / 100.0)
-                            v_odds = (pools.get("vinnare", {}).get("odds", 0) or pools.get("WIN", {}).get("odds", 0) or 0) / 100.0
-                            if v_odds <= 1.0:
-                                v_odds = max(1.15, round(82.0 / streck_pct, 2))
-                            raw_inv_odds = (1.0 / v_odds) if not is_scr else 0.0
-
-                            h_stats = s.get("horse", {}).get("statistics", {}).get("life", {})
-                            starts_cnt = int(h_stats.get("starts", 0) or 0)
-                            wins_cnt = int((h_stats.get("placings") or {}).get("first", 0) or 0)
-                            win_pct = (wins_cnt / starts_cnt * 100.0) if starts_cnt > 0 else 10.0
-                            intjanat = ((h_stats.get("earnings", 0) or 0) / 100.0 / starts_cnt) if starts_cnt > 0 else 0.0
-                            d_years = s.get("driver", {}).get("statistics", {}).get("years", {})
-                            latest_y = sorted(d_years.keys())[-1] if d_years else None
-                            kusk_pct = float(d_years[latest_y].get("winPercentage", 1000)) / 100.0 if latest_y else 10.0
-                            shoes = s.get("horse", {}).get("shoes", {})
-                            barfota = 0 if barfota_forbud else ((0 if (shoes.get("front") or {}).get("hasShoe", True) else 1) + (0 if (shoes.get("back") or {}).get("hasShoe", True) else 1))
-                            sulky = (s.get("horse", {}).get("sulky") or {}).get("type", {}).get("text", "")
-
-                            mult, tags = trav_form_och_forutsattningar({
-                                "nr": nr, "spar": spar, "win_pct": win_pct, "starts": starts_cnt,
-                                "intjanat": intjanat, "kusk_pct": kusk_pct, "barfota": barfota,
-                                "sulky": sulky, "recent_starts": s.get("horse", {}).get("results", [])
-                            }, lopp_info)
-
-                            raw_horses.append({"nr": nr, "spar": spar, "namn": hname, "kusk": kusk, "streck": round(streck_pct, 1), "raw_inv": raw_inv_odds, "mult": mult, "odds": round(v_odds, 2), "tags": tags, "scratched": is_scr})
-
-                        inv_sum = sum(h["raw_inv"] for h in raw_horses) or 1.0
-                        active_idx = [i for i, h in enumerate(raw_horses) if not h["scratched"]]
-                        if active_idx:
-                            p_mkt = np.array([raw_horses[i]["raw_inv"] / inv_sum for i in active_idx])
-                            p_frm = np.array([p_mkt[j] * raw_horses[i]["mult"] for j, i in enumerate(active_idx)])
-                            p_blended = benter_log_blend(p_frm, p_mkt)
-                            for j, i in enumerate(active_idx):
-                                h = raw_horses[i]
-                                op = float(p_mkt[j])
-                                s3f = balanced_3factor_score(op, float(p_blended[j]), h["streck"] / 100.0)
-                                h["odds_prob"] = round(op * 100.0, 1)
-                                h["score_3f"] = s3f
-                        for h in raw_horses:
-                            if h["scratched"]:
-                                h["odds_prob"], h["score_3f"], h["ai_pct"], h["ev"] = 0.0, 0.0, 0.0, 0.0
-                        s3f_sum = sum(h["score_3f"] for h in raw_horses) or 1.0
-                        for h in raw_horses:
-                            if not h["scratched"]:
-                                h["ai_pct"] = round((h["score_3f"] / s3f_sum) * 100.0, 1)
-                                h["ev"] = round(h["odds_prob"] - h["streck"], 1)
-
-                        raw_horses.sort(key=lambda x: (not x["scratched"], x["ai_pct"]), reverse=True)
-                        for rank_i, h in enumerate(raw_horses):
-                            h["rank"] = "STR" if h["scratched"] else ("A" if rank_i < 2 else ("B" if rank_i < 4 else "C"))
-                            h["pts"] = 1 if h["scratched"] else (3 if rank_i < 2 else (2 if rank_i < 4 else 1))
-                        if raw_horses:
-                            races.append({"avd": idx, "track": track_name, "dist": f"{track_name} · {distance}m {start_method}", "horses": raw_horses, "scratched": scratched_nrs})
-                    if races:
-                        available[f"{gtype} · {dag_lbl} {cur_str} · {races[0]['track']} ({gid})"] = {"type": gtype, "races": races}
-        if available:
-            return available, True
-    except Exception:
-        pass
-    return get_trav_fallback(date_str), False
 def get_trav_fallback(date_str):
     def mk(avd, track, dist_txt, h_tuples):
         horses = []
@@ -615,9 +385,10 @@ KAMBI_URL = "https://eu-offering-api." + "https://kambicdn.com{sport}/all/all/al
 def fetch_kambi_live_pool(sport_key="football", count=5):
     sport_path = "ice_hockey" if sport_key == "hockey" else "football"
     try:
-        r = requests.get(KAMBI_URL.format(sport=sport_path), headers=HEADERS, proxies=PROXIES, timeout=10)
-        if r.status_code != 200:
+        r = smart_get(KAMBI_URL.format(sport=sport_path), timeout=12)
+        if r is None:
             return []
+
         events = r.json().get("events", [])
         parsed = []
         top_tags = ("premierleague", "laliga", "seriea", "bundesliga", "championsleague", "shl", "nhl", "allsvenskan")
