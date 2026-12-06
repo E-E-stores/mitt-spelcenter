@@ -755,65 +755,106 @@ def _normalize_draw_matches(events: list[dict]) -> list[dict]:
 
 @st.cache_data(ttl=180, show_spinner=False)
 def fetch_svenska_spel_draws(product: str):
-    """Try both public API hosts with Chrome impersonation and report actionable diagnostics."""
-    prime_error=prime_svenska_session()
-    slugs=[product]
-    if product=="topptipset":
-        slugs=["topptipset", "topptipsetfamily"]
-    hosts=["https://api.spela.svenskaspel.se", "https://api.www.svenskaspel.se"]
-    errors=[]; collected=[]; used_urls=[]
+    """Fetch draws from supported Svenska Spel hosts/slugs and retain useful HTTP-200 diagnostics."""
+    prime_error = prime_svenska_session()
+    hosts = ["https://api.spela.svenskaspel.se", "https://api.www.svenskaspel.se"]
+    slugs = [product]
+    if product == "topptipset":
+        slugs = ["topptipset", "topptipsetfamily", "topptipsetextra"]
+
+    urls = []
     for host in hosts:
         for slug in slugs:
-            list_url=f"{host}/draw/1/{slug}/draws"
-            payload,err=get_json(list_url,timeout=18)
-            if err:
-                errors.append(f"{host} · {slug}: {err}")
+            urls.append(f"{host}/draw/1/{slug}/draws")
+            if host == "https://api.spela.svenskaspel.se":
+                urls.append(f"{host}/draw/1/{slug}/draws?channel=WEB")
+    # Explicit Topptipset compatibility paths, including the legacy family/extra keys.
+    if product == "topptipset":
+        for slug in ("topptipset", "topptipsetfamily", "topptipsetextra"):
+            urls.append(f"https://api.spela.svenskaspel.se/draw/1/{slug}/draws")
+            urls.append(f"https://api.spela.svenskaspel.se/draw/1/{slug}/draws?channel=WEB")
+
+    unique_urls = list(dict.fromkeys(urls))
+    errors, collected, used_urls, empty_200 = [], [], [], []
+    session = http_session()
+    headers = {
+        "Accept": "application/json",
+        "Accept-Language": "sv-SE,sv;q=0.9",
+        "Origin": "https://spela.svenskaspel.se",
+        "Referer": "https://spela.svenskaspel.se/",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    }
+    for list_url in unique_urls:
+        try:
+            response = session.get(list_url, timeout=18, headers=headers)
+            status = response.status_code
+            body = response.text or ""
+            if status < 200 or status >= 300:
+                errors.append(f"{list_url}: HTTP {status} · {body[:200]!r}")
                 continue
             used_urls.append(list_url)
-            draws=_extract_draw_list(payload)
-            if not draws:
-                errors.append(f"{host} · {slug}: HTTP 200 men svaret innehöll 0 identifierbara omgångar")
+            try:
+                payload = response.json()
+            except Exception as exc:
+                empty_200.append(f"{list_url}: HTTP 200 men ej giltig JSON ({type(exc).__name__}) · {body[:200]!r}")
                 continue
+            draws = _extract_draw_list(payload)
+            if not draws:
+                empty_200.append(f"{list_url}: HTTP 200 men 0 identifierbara omgångar · {body[:200]!r}")
+                continue
+            slug = list_url.split("/draw/1/", 1)[1].split("/draws", 1)[0]
+            host = list_url.split("/draw/1/", 1)[0]
             for draw in draws:
-                draw_no=_dig_first(draw,("drawNumber","number","id","drawId"))
+                draw_no = _dig_first(draw, ("drawNumber", "number", "id", "drawId"))
                 if draw_no is None:
                     continue
-                events=_extract_events(draw)
-                detail_errors=[]
-                detail_url=f"{host}/draw/1/{slug}/draws/{draw_no}"
-                detail,detail_err=get_json(detail_url,timeout=18)
+                events = _extract_events(draw)
+                detail_errors = []
+                detail_url = f"{host}/draw/1/{slug}/draws/{draw_no}"
+                detail, detail_err = get_json(detail_url, timeout=18)
                 if detail_err:
                     detail_errors.append(detail_err)
                 else:
-                    detail_events=_extract_events(detail)
+                    detail_events = _extract_events(detail)
                     if detail_events:
-                        events=detail_events
-                        merged=dict(draw); merged.update(detail if isinstance(detail,dict) else {}); draw=merged
-                matches=_normalize_draw_matches(events)
-                state=clean(_dig_first(draw,("drawState","state","status")) or "Okänd status")
-                date_value=_draw_date_value(draw); stop=_draw_stop_label(draw)
-                name=clean(_dig_first(draw,("drawName","productName","name","gameName")) or product.title())
-                label=f"{name} · {date_value or 'Datum saknas'}"
-                if stop: label+=f" · Stopp {stop}"
-                label+=f" (#{draw_no})"
-                collected.append({"draw_number":str(draw_no),"draw_state":state,"draw_date":date_value,"stop_time":stop,"name":name,"label":label,"matches":matches,"raw":draw,"detail_error":"; ".join(detail_errors) if detail_errors else None,"api_host":host})
-    unique={}
+                        events = detail_events
+                        merged = dict(draw)
+                        if isinstance(detail, dict): merged.update(detail)
+                        draw = merged
+                matches = _normalize_draw_matches(events)
+                state = clean(_dig_first(draw, ("drawState", "state", "status")) or "Okänd status")
+                date_value = _draw_date_value(draw)
+                stop = _draw_stop_label(draw)
+                name = clean(_dig_first(draw, ("drawName", "productName", "name", "gameName")) or product.title())
+                label = f"{name} · {date_value or 'Datum saknas'}"
+                if stop: label += f" · Stopp {stop}"
+                label += f" (#{draw_no})"
+                collected.append({"draw_number": str(draw_no), "draw_state": state, "draw_date": date_value,
+                                  "stop_time": stop, "name": name, "label": label, "matches": matches,
+                                  "raw": draw, "detail_error": "; ".join(detail_errors) if detail_errors else None,
+                                  "api_host": host, "api_slug": slug})
+        except Exception as exc:
+            errors.append(f"{list_url}: {type(exc).__name__}: {exc}")
+
+    unique = {}
     for draw in collected:
-        key=(draw["draw_number"],draw["draw_date"])
-        previous=unique.get(key)
-        if previous is None or len(draw["matches"])>len(previous["matches"]):
-            unique[key]=draw
-    collected=list(unique.values())
-    collected.sort(key=lambda d:(d["draw_date"] or "9999-99-99",d["stop_time"] or "99:99",d["draw_number"]))
+        key = (draw["draw_number"], draw["draw_date"])
+        previous = unique.get(key)
+        if previous is None or len(draw["matches"]) > len(previous["matches"]):
+            unique[key] = draw
+    collected = list(unique.values())
+    collected.sort(key=lambda d: (d["draw_date"] or "9999-99-99", d["stop_time"] or "99:99", d["draw_number"]))
     if collected:
-        error=None
+        error = None
     else:
-        proxy_ready=bool(secret("PROXY_USER") and secret("PROXY_PASS") and secret("PROXY_HOST"))
-        proxy_note=("Proxy är konfigurerad i Streamlit Secrets." if proxy_ready else "Proxy saknas: lägg PROXY_USER, PROXY_PASS och PROXY_HOST i Streamlit Secrets om API:t blockerar serverns IP.")
-        error="Ingen omgång hittades. "+proxy_note
-        if prime_error: error+=" "+prime_error
-        if errors: error+=" API-försök: "+" | ".join(errors[:8])
-    return collected,error,"; ".join(used_urls)
+        proxy_ready = bool(secret("PROXY_USER") and secret("PROXY_PASS") and secret("PROXY_HOST"))
+        proxy_note = ("Proxy är konfigurerad i Streamlit Secrets." if proxy_ready else
+                      "Proxy saknas: lägg PROXY_USER, PROXY_PASS och PROXY_HOST i Streamlit Secrets om API:t blockerar serverns IP.")
+        error = "Ingen omgång hittades. " + proxy_note
+        if prime_error: error += " " + prime_error
+        if errors: error += " HTTP-fel: " + " | ".join(errors[:6])
+        if empty_200: error += " Tomma/oläsbara 200-svar: " + " | ".join(empty_200[:8])
+    return collected, error, "; ".join(used_urls)
 
 
 def fetch_svenska_spel(product: str):
@@ -1307,10 +1348,57 @@ def render_football_tab():
 
 
 # ------------------------------ Kambi / Daily 5 -------------------------------
-@st.cache_data(ttl=180,show_spinner=False)
-def fetch_kambi(sport:str):
-    url=f"{KAMBI_BASE}/{sport}/all/all/all/matches.json"
-    return get_json(url,{"lang":"sv_SE","market":"SE","client_id":"2","channel_id":"1","includeParticipants":"true","useCombined":"true","useCombinedLive":"true"})
+@st.cache_data(ttl=90, show_spinner=False)
+def fetch_kambi(sport: str):
+    """Try current public Kambi endpoints in priority order; return the first usable payload."""
+    if sport not in ("football", "ice_hockey"):
+        return None, f"Okänd Kambi-sport: {sport}"
+    expected_group = "Football" if sport == "football" else "Ice Hockey"
+    base = "https://eu-offering-api.kambicdn.com/offering/v2018/atg"
+    endpoints = [
+        (f"{base}/listView/{sport}/all/all/all/starting-within.json?lang=sv_SE&market=SE&client_id=2&channel_id=1&includeParticipants=true", "starting-within"),
+        (f"{base}/event/live/open.json?lang=sv_SE&market=SE&client_id=2&channel_id=1", "live-open"),
+        (f"{base}/betoffer/group/{'1000093190' if sport == 'football' else '1000093191'}.json?lang=sv_SE&market=SE&client_id=2&channel_id=1", "betoffer-group"),
+    ]
+    errors = []
+    session = http_session()
+    headers = {"Accept": "application/json", "Accept-Language": "sv-SE,sv;q=0.9", "User-Agent": "Mozilla/5.0"}
+    for url, source in endpoints:
+        try:
+            response = session.get(url, timeout=14, headers=headers)
+            if response.status_code < 200 or response.status_code >= 300:
+                errors.append(f"{source}: HTTP {response.status_code} · {(response.text or '')[:160]}")
+                continue
+            try:
+                payload = response.json()
+            except Exception as exc:
+                errors.append(f"{source}: ogiltig JSON ({type(exc).__name__})")
+                continue
+            if source == "live-open":
+                # Restrict live feed to the requested sport group; accept common Kambi nesting.
+                grouped = []
+                for node in walk_dicts(payload):
+                    group = node.get("group") or node.get("groupName") or node.get("sport")
+                    event = node.get("event") if isinstance(node.get("event"), dict) else node
+                    if isinstance(group, dict): group = group.get("name") or group.get("englishName")
+                    if clean(group).casefold() == expected_group.casefold() and (event.get("eventId") or event.get("id") or event.get("name")):
+                        grouped.append(event)
+                if grouped:
+                    payload = {"events": grouped}
+                else:
+                    errors.append(f"{source}: inga event i gruppen {expected_group}")
+                    continue
+            # A payload is considered usable when the existing normalizer finds events.
+            try:
+                normalized = parse_kambi(payload, "Hockey" if sport == "ice_hockey" else "Fotboll")
+            except Exception:
+                normalized = []
+            if normalized:
+                return payload, None
+            errors.append(f"{source}: HTTP 200 men inga matcher kunde tolkas")
+        except Exception as exc:
+            errors.append(f"{source}: {type(exc).__name__}: {exc}")
+    return None, "; ".join(errors) if errors else "Kambi returnerade inga matcher från tillgängliga endpoints."
 
 
 def _kambi_decimal_odds(value: Any) -> float:
@@ -1450,6 +1538,33 @@ def beam_coupon(match_models: list[dict], row_budget: int, max_xo: int, beam_wid
     return [[match_models[i]["labels"][j] for j in chosen] for i,chosen in enumerate(picks)],rows
 
 
+def parse_pasted_atg_matches(text: str) -> list[dict]:
+    """Extract match names from copied ATG coupon text when Kambi has no feed."""
+    found = []
+    seen = set()
+    for raw_line in (text or "").splitlines():
+        line = clean(raw_line)
+        if not line or len(line) > 240:
+            continue
+        # Accept the common copied forms: "Home - Away", "Home – Away", and "Home vs Away".
+        match = re.search(r"(?:^|\b\d{1,2}[.)]?\s*)(.+?)\s+(?:–|—|\-|vs\.?|v)\s+(.+?)(?=\s+\d{1,3}(?:[,.]\d+)?\s*%|$)", line, re.I)
+        if not match:
+            continue
+        home, away = clean(match.group(1)), clean(match.group(2))
+        home = re.sub(r"^\d{1,2}[.)]?\s*", "", home)
+        away = re.sub(r"\s+\d{1,3}(?:[,.]\d+)?\s*%.*$", "", away).strip()
+        if len(home) < 2 or len(away) < 2 or len(home) > 80 or len(away) > 80:
+            continue
+        key = (home.casefold(), away.casefold())
+        if key in seen:
+            continue
+        seen.add(key)
+        found.append({"id": f"pasted-{len(found)+1}", "name": f"{home} – {away}", "home": home, "away": away,
+                      "start": None, "odds_1x2": [0.0, 0.0, 0.0], "over_odds": 0.0, "under_odds": 0.0,
+                      "raw": {"source": "ATG pasted coupon"}, "market_available": False})
+    return found
+
+
 def parse_atg_coupon_text(text: str, matches: list[dict]) -> dict:
     """Extract team-line percentage hints from pasted ATG coupon text and match by names."""
     parsed={}
@@ -1481,8 +1596,15 @@ def render_daily_big_tab():
     payload,error=fetch_kambi(slug)
     if error: st.warning("Kambi-utbudet kunde inte hämtas: "+error)
     matches=parse_kambi(payload,sport) if payload else []
+    kambi_available = bool(matches)
+    if not matches and pasted.strip():
+        matches = parse_pasted_atg_matches(pasted)
+        if matches:
+            st.info("Kambi saknar för tillfället odds. Kupongen byggs fristående från inklistrade ATG-matcher; 1X2/ÖU-priser visas som saknade och EV lämnas obekräftat.")
+        else:
+            st.warning("Ingen Kambi-feed och kunde inte läsa några matchrader ur inklistringen. Klistra in rader i formatet 'Hemmalag – Bortalag', gärna med ATG-streckprocent.")
     if not matches:
-        st.info("Inga matcher kunde identifieras just nu. Kambi-hämtningen försöker igen efter cacheperioden.")
+        st.info("Vänta på Kambi eller klistra in ATG-kupongen ovan för att bygga utan Kambi-odds.")
         return
     kind=st.selectbox("Kupongtyp",["Daily 5 Fotboll","Daily 5 Hockey","Nya Big 9 Fotboll"] if sport=="Fotboll" else ["Daily 5 Hockey"],key="kambi_type")
     count=9 if kind.startswith("Nya Big") else 5
@@ -1505,17 +1627,40 @@ def render_daily_big_tab():
     selected_matches=[matches[i] for i in indices]
     models=[kambi_six_outcomes(m,sport) for m in selected_matches]
     pasted_shares=parse_atg_coupon_text(pasted,selected_matches)
-    for i,shares in pasted_shares.items():
-        # ATG pool shares are a small reference blend; Kambi prices remain the odds source.
-        models[i]["atg_shares"]=shares
-        share_probs=norm_probs(shares)
-        adjusted=[]
-        for j,label in enumerate(models[i]["labels"]):
-            result_index=("1","X","2").index(label[0])
-            total_prob=models[i]["p_over"] if label.endswith("Ö") else 1-models[i]["p_over"]
-            crowd_joint=float(share_probs[result_index]*total_prob)
-            adjusted.append(.85*float(models[i]["prob"][j])+.15*crowd_joint)
-        models[i]["prob"]=norm_probs(adjusted).tolist()
+    for i, (match, model) in enumerate(zip(selected_matches, models)):
+        shares = pasted_shares.get(i)
+        if shares:
+            model["atg_shares"] = shares
+            share_probs = norm_probs(shares)
+            # With no Kambi prices, retain a transparent Dixon-Coles/Poisson prior and
+            # blend in the pasted ATG pool shares. Without historical league data the
+            # DC helper deliberately falls back to conservative neutral goal rates.
+            if not model.get("market_available"):
+                dc_probs, dc_note, lambdas = dixon_coles_probs(pd.DataFrame(), match["home"], match["away"])
+                model["result_prob"] = norm_probs(.70 * dc_probs + .30 * share_probs).tolist()
+                model["fallback_note"] = f"{dc_note} ATG-streck vägs in 30 %; λ={lambdas[0]:.2f}/{lambdas[1]:.2f}."
+                model["prob"] = norm_probs([
+                    model["result_prob"][("1", "X", "2").index(label[0])] *
+                    (model["p_over"] if label.endswith("Ö") else 1-model["p_over"])
+                    for label in model["labels"]
+                ]).tolist()
+            else:
+                model["result_prob"] = norm_probs(.85 * np.asarray(model["result_prob"]) + .15 * share_probs).tolist()
+                adjusted=[]
+                for j,label in enumerate(model["labels"]):
+                    result_index=("1","X","2").index(label[0])
+                    total_prob=model["p_over"] if label.endswith("Ö") else 1-model["p_over"]
+                    crowd_joint=float(share_probs[result_index]*total_prob)
+                    adjusted.append(.85*float(model["prob"][j])+.15*crowd_joint)
+                model["prob"]=norm_probs(adjusted).tolist()
+        elif not model.get("market_available"):
+            dc_probs, dc_note, lambdas = dixon_coles_probs(pd.DataFrame(), match["home"], match["away"])
+            model["result_prob"] = dc_probs.tolist()
+            model["fallback_note"] = f"{dc_note} Kambi-odds saknas; inga verifierade EV-värden."
+            # Keep the six-outcome beam functional while clearly marking prices unavailable.
+            for j, label in enumerate(model["labels"]):
+                model["prob"][j] = float(dc_probs[("1","X","2").index(label[0])] * (model["p_over"] if label.endswith("Ö") else 1-model["p_over"]))
+            model["prob"] = norm_probs(model["prob"]).tolist()
     max_xo=1 if kind.startswith("Daily 5") else 2
     selections,rows=beam_coupon(models,row_budget,max_xo)
     actual_stake=rows*row_price
@@ -1537,6 +1682,8 @@ def render_daily_big_tab():
             share_text=f" · ATG-streck {shares[0]}-{shares[1]}-{shares[2]}%" if shares else ""
             st.markdown(f"<div class='match-card'><b>{i}. {m['home']} – {m['away']}</b><div class='muted'>1X2 {m['odds_1x2']} · Ö/U {m['over_odds'] or '—'}/{m['under_odds'] or '—'}{share_text}</div><div style='display:flex;gap:6px;flex-wrap:wrap;margin-top:8px'>{' '.join(lines)}</div><div class='muted'>Valda: {', '.join(picks)} · P(Ö) {model['p_over']*100:.1f}%</div></div>",unsafe_allow_html=True)
             receipt_lines.append(f"{i}. {m['name']}: {', '.join(picks)}")
+            if model.get("fallback_note"):
+                receipt_lines.append("   Modell: " + model["fallback_note"])
     summary="\n".join(receipt_lines)
     with right:
         st.markdown('<div class="receipt-box"><div class="receipt-hdr">🧾 SPELKVITTO</div></div>',unsafe_allow_html=True)
@@ -1546,7 +1693,7 @@ def render_daily_big_tab():
             submit_bet("ATG Sport",kind,actual_stake,rows,summary,{"matches":[m["id"] for m in selected_matches],"selections":selections,"row_price":row_price})
             st.success("Kupongen sparad i submitted_bets.json.")
     if not all(m["market_available"] for m in models):
-        st.caption("Obs: där Kambi saknar antingen 1X2- eller Ö/U-odds visas en neutral sannolikhetsprior. EV redovisas då som saknas; kombinationsoddsen är en oberoende approximation där båda marknaderna finns.")
+        st.caption("Obs: Kambi-odds saknas för minst en match. Kupongen kan ändå byggas med Dixon–Coles/Poisson-prior och, när du klistrat in dem, ATG-streckprocent. Odds/EV markeras inte som verifierade utan marknadspriser.")
 
 
 def render_card_actions(prefix: str, kind: str, product: str, stake: float, rows: int, description: str, copy_text: str, metadata: dict | None = None):
