@@ -335,12 +335,12 @@ def exact_odds_probs(odds: tuple[float,float,float]):
 # ------------------------------ ATG data --------------------------------------
 @st.cache_data(ttl=180, show_spinner=False)
 def atg_calendar_days(day_value: str):
-    """Fetch only the exact ATG calendar day requested by the caller."""
-    day = date.fromisoformat(day_value)
-    payload, error = get_json(f"{ATG_BASE}/calendar/day/{day.isoformat()}")
+    """Fetch only the exact ATG calendar day selected by the user."""
+    selected_day = date.fromisoformat(day_value)
+    payload, error = get_json(f"{ATG_BASE}/calendar/day/{selected_day.isoformat()}")
     if error:
-        return [], [f"{day}: {error}"]
-    return ([(day.isoformat(), payload)] if payload else []), []
+        return [], [f"{selected_day}: {error}"]
+    return ([(selected_day.isoformat(), payload)] if payload else []), []
 
 
 @st.cache_data(ttl=180, show_spinner=False)
@@ -354,11 +354,6 @@ def walk_dicts(node: Any):
         for v in node.values(): yield from walk_dicts(v)
     elif isinstance(node,list):
         for v in node: yield from walk_dicts(v)
-
-
-def calendar_game_product(game: dict) -> str | None:
-    text = (clean(game.get("name")) + " " + clean(game.get("id"))).upper()
-    return next((form for form in TRAV_FORMS if re.search(rf"(?<![A-Z0-9]){form}(?![A-Z0-9])", text)), None)
 
 
 def calendar_games(payload: Any, daystr: str):
@@ -557,40 +552,18 @@ def build_trav_selections(race_analyses: list[list[dict]], budget_rows: int, max
 
 def render_trav_tab():
     st.markdown("### 🐎 Trav · ATG")
+    top=st.columns([1.45,1.0,1.0,1.55,1.0])
     init_shared_date()
+    # Calendar cards can preselect a game/date/form before the Trav tab is opened.
     pending = st.session_state.get("calendar_pending_trav")
     if pending:
         st.session_state["shared_date"] = date.fromisoformat(pending["day"])
-    top=st.columns([1.2,1.1,1.0,1.55,1.0])
+        st.session_state["trav_form"] = pending["product"]
     with top[0]:
         prepare_date_widget("trav_date")
         selected_day=st.date_input("Datum",key="trav_date",on_change=sync_shared_date_from_widget,args=("trav_date",))
-    day=selected_day if isinstance(selected_day,date) else date.fromisoformat(str(selected_day))
-    st.session_state["active_day"]=day.isoformat()
-    with st.spinner(f"Hämtar ATG-kalender för {day.isoformat()} …"):
-        days,errors=atg_calendar_days(day.isoformat())
-    if errors: st.warning("ATG-kalendern kunde inte hämtas: "+" | ".join(errors[:3]))
-    games=[]
-    for ds,payload in days:
-        games.extend(calendar_games(payload,ds))
-    games=[g for g in games if g.get("day")==day.isoformat()]
-    unique_games={g["id"]:g for g in games}
-    games=list(unique_games.values())
-    available_forms=[form for form in TRAV_FORMS if any(calendar_game_product(g)==form for g in games)]
-    if not available_forms:
-        st.info("Inga spel på valt datum – byt datum ovan")
-        return
-    pending_form=pending.get("product") if pending else None
-    default_form=pending_form if pending_form in available_forms else st.session_state.get("trav_form")
-    if default_form not in available_forms: default_form=available_forms[0]
-    with top[1]:
-        old_options=st.session_state.get("_trav_form_options")
-        if old_options != available_forms:
-            st.session_state.pop("trav_form",None)
-            st.session_state["_trav_form_options"]=available_forms
-        product=st.selectbox("Omgång / Streckspel",available_forms,
-                             index=available_forms.index(default_form),key="trav_form")
-    relevant=[g for g in games if calendar_game_product(g)==product]
+        product=st.selectbox("Omgång / Streckspel",TRAV_FORMS,key="trav_form")
+    # budget sync values are displayed as the only two numeric controls in the top panel.
     row_price=TRAV_ROW_PRICES[product]
     if "trav_budget_stake" not in st.session_state: st.session_state["trav_budget_stake"]=192.0
     if "trav_budget_rows" not in st.session_state: st.session_state["trav_budget_rows"]=int(round(192.0/row_price))
@@ -604,7 +577,8 @@ def render_trav_tab():
         st.session_state["trav_budget_rows"]=int(round(float(st.session_state["trav_budget_stake"])/price))
     def _trav_rows_changed(price=row_price):
         st.session_state["trav_budget_stake"]=round(int(st.session_state["trav_budget_rows"])*price,2)
-    with top[2]: st.number_input("Insats (kr)",min_value=0.0,step=1.0,key="trav_budget_stake",on_change=_trav_stake_changed)
+    with top[1]: st.number_input("Insats (kr)",min_value=0.0,step=1.0,key="trav_budget_stake",on_change=_trav_stake_changed)
+    with top[2]: st.number_input("Antal rader",min_value=0,step=1,key="trav_budget_rows",on_change=_trav_rows_changed)
     with top[3]:
         build_col, reset_col = st.columns(2)
         with build_col:
@@ -614,22 +588,31 @@ def render_trav_tab():
     with top[4]:
         if st.button("↻ Uppdatera omgångar",key="trav_refresh_draws",use_container_width=True):
             st.cache_data.clear(); st.rerun()
-    with st.container():
-        st.number_input("Antal rader",min_value=0,step=1,key="trav_budget_rows",on_change=_trav_rows_changed)
     budget=float(st.session_state["trav_budget_stake"]); target_rows=int(st.session_state["trav_budget_rows"])
+    day=selected_day if isinstance(selected_day,date) else date.fromisoformat(str(selected_day))
     st.session_state["active_day"]=day.isoformat()
+    with st.spinner("Hämtar ATG-kalender och startlistor …"):
+        days,errors=atg_calendar_days(day.isoformat())
+    if errors: st.warning("Vissa ATG-datum kunde inte hämtas: "+" | ".join(errors[:3]))
+    games=[]
+    for ds,payload in days: games.extend(calendar_games(payload,ds))
+    # Calendar/day is the only ATG discovery endpoint; invalid numeric IDs are filtered above.
+    unique_games={g["id"]:g for g in games}
+    games=list(unique_games.values())
+    relevant=[g for g in games if product.lower() in (g["name"]+" "+g["id"]).lower()]
+    if not relevant: relevant=games
+    if not relevant:
+        st.info("Ingen ATG-omgång kunde identifieras för de kommande fyra dagarna."); return
     labels=[f"{g['day']} · {g['name'] or product} · {g['track']} · {g['start']} · {g['id']}" for g in relevant]
-    pending_id=pending.get("game_id") if pending else None
-    default_game_index=next((i for i,g in enumerate(relevant) if g["id"]==pending_id),0)
-    game_options_signature=(day.isoformat(),product,tuple(g["id"] for g in relevant))
-    if st.session_state.get("_trav_game_options") != game_options_signature:
-        st.session_state.pop("trav_game_choice",None)
-        st.session_state["_trav_game_options"]=game_options_signature
-    selected=st.selectbox("Välj omgång",range(len(relevant)),index=default_game_index,
-                          format_func=lambda i:labels[i],key="trav_game_choice")
+    pending_id = pending.get("game_id") if pending else None
+    default_game_index = next((i for i,g in enumerate(relevant) if g["id"] == pending_id), 0)
+    # Do not overwrite an existing widget state unless a calendar selection is pending.
+    if pending and "trav_game_choice" in st.session_state:
+        del st.session_state["trav_game_choice"]
+    selected=st.selectbox("Välj omgång",range(len(relevant)),index=default_game_index,format_func=lambda i:labels[i],key="trav_game_choice")
     game=relevant[selected]
-    if pending and game["id"]==pending_id:
-        st.session_state.pop("calendar_pending_trav",None)
+    if pending and game["id"] == pending_id:
+        st.session_state.pop("calendar_pending_trav", None)
     payload,error=atg_game_cached(game["id"])
     if error or not payload: st.warning("ATG:s startlista är tillfälligt otillgänglig: "+str(error or "tomt svar")); return
     races=normalize_races(payload, product)
@@ -821,7 +804,6 @@ def _normalize_draw_matches(events: list[dict]) -> list[dict]:
 
 
 @st.cache_data(ttl=180, show_spinner=False)
-@st.cache_data(ttl=180, show_spinner=False)
 def fetch_svenska_spel_draws(product: str):
     """Fetch draws directly from the two official Svenska Spel API hosts."""
     hosts = ["https://api.spela.svenskaspel.se", "https://api.www.svenskaspel.se"]
@@ -911,42 +893,13 @@ def fetch_svenska_spel(product: str):
 
 
 @st.cache_data(ttl=180, show_spinner=False)
-def fetch_espn_scoreboard(sport: str = "football", league: str = "eng.1", day_value: str | None = None):
-    """Read ESPN's public scoreboard for the requested date."""
+def fetch_espn_scoreboard(sport: str = "football", league: str = "eng.1"):
+    """Read ESPN's public scoreboard JSON; failures never block the coupon."""
     if sport == "hockey":
         url = "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard"
     else:
         url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{league}/scoreboard"
-    params = {"limit": 100}
-    if day_value:
-        params["dates"] = date.fromisoformat(day_value).strftime("%Y%m%d")
-    return get_json(url, params, timeout=10)
-
-
-def espn_football_matches_for_date(day_value: str, target_count: int) -> tuple[list[dict], list[str]]:
-    """Collect real ESPN fixtures on the selected date across major soccer leagues."""
-    leagues = ["eng.1", "eng.2", "eng.3", "esp.1", "esp.2", "ger.1", "ger.2", "ita.1", "ita.2", "fra.1", "ned.1", "por.1", "usa.1", "sco.1", "mex.1", "bra.1", "arg.1", "uefa.champions", "uefa.europa"]
-    found, errors, seen = [], [], set()
-    for league in leagues:
-        payload, error = fetch_espn_scoreboard("football", league, day_value)
-        if error:
-            errors.append(f"{league}: {error}")
-            continue
-        for event in (payload or {}).get("events", []) if isinstance(payload, dict) else []:
-            competitions = event.get("competitions") or []
-            competitors = competitions[0].get("competitors", []) if competitions else []
-            home = next((c for c in competitors if c.get("homeAway") == "home"), {})
-            away = next((c for c in competitors if c.get("homeAway") == "away"), {})
-            home_name = clean((home.get("team") or {}).get("displayName"))
-            away_name = clean((away.get("team") or {}).get("displayName"))
-            event_day = clean(event.get("date"))[:10]
-            key = (home_name.casefold(), away_name.casefold(), event_day)
-            if home_name and away_name and event_day == day_value and key not in seen:
-                seen.add(key)
-                found.append({"home": home_name, "away": away_name, "odds": {}, "folk": {},
-                              "raw": event, "espn_id": event.get("id"), "league": league})
-    found.sort(key=lambda m: clean(m.get("raw", {}).get("date")))
-    return found[:target_count], errors
+    return get_json(url, {"limit": 100}, timeout=10)
 
 
 @st.cache_data(ttl=180,show_spinner=False)
@@ -1261,74 +1214,52 @@ def auto_fill_football_selections(analyses: list[dict], model: str, target_rows:
 def render_football_tab():
     st.markdown("### ⚽ Fotboll · Svenska Spel")
     init_shared_date()
+    with st.expander("📋 Klistra in kupong från SvenskaSpel.se (Ctrl + V)", expanded=False):
+        football_pasted_text = st.text_area("Klistra in hela kupongtexten – även om lagnamn och procent ligger på separata rader", height=150, key="fb_pasted_coupon_text")
+    pasted_football_matches = parse_pasted_atg_matches(football_pasted_text) if football_pasted_text.strip() else []
+    model_options=["Standard (Valfri budget)","Jokersystemet 4-6-3 (192 rader)","Reducera Fritt 1/X/2 % (192 rader)","Topptipset Reducerat (16 rader)","Matematiskt system"]+list(R_SYSTEMS)+list(U_SYSTEMS)
+    if "fb_budget_stake" not in st.session_state: st.session_state["fb_budget_stake"]=192.0
+    if "fb_budget_rows" not in st.session_state: st.session_state["fb_budget_rows"]=192
+
+    # Fetch before rendering the controls, but never let an empty response hide the panel.
+    selected_day=st.session_state["shared_date"]
+    product_name=st.session_state.get("fb_product","Stryktipset")
+    product=FOOTBALL_PRODUCTS.get(product_name,"stryktipset")
+    draws,error,source=fetch_svenska_spel_draws(product)
+    available=[d for d in draws if d.get("matches")]
+    day_string=selected_day.isoformat() if isinstance(selected_day,date) else str(selected_day)
+    # Show every returned draw; selected date is only a shared calendar context, never a filter.
+    visible_draws=sorted(available,key=lambda d:(0 if any(token in str(d.get("draw_state","")).casefold() for token in ("open","active","upcoming","öppen","kommande","pågående")) else 1, d.get("draw_date") or "9999-99-99", d.get("stop_time") or "99:99"))
+
     top=st.columns([1.0,1.05,1.75,1.65,0.9,0.9,1.2])
     with top[0]:
         prepare_date_widget("fb_date")
         st.date_input("Datum",key="fb_date",on_change=sync_shared_date_from_widget,args=("fb_date",))
-        selected_day=st.session_state["shared_date"]
-    day_string=selected_day.isoformat() if isinstance(selected_day,date) else str(selected_day)
-
-    # The fallback controls are deliberately visible in the main view, not hidden in an expander.
-    st.markdown("**Reservläge – fungerar även när Svenska Spels moln-API ger 0 matcher**")
-    fallback_col1,fallback_col2=st.columns([2.2,1.0])
-    with fallback_col1:
-        football_pasted_text=st.text_area("Klistra in kupongen från SvenskaSpel.se (Ctrl + A → Ctrl + C)",
-                                          height=105,key="fb_pasted_coupon_text")
-    with fallback_col2:
-        st.write("")
-        st.write("")
-        espn_fallback_clicked=st.button("🌐 Hämta riktiga matcher från ESPN",key="fb_load_espn",use_container_width=True)
-        st.caption("Hämtar matcher för valt datum från flera ligor.")
-    pasted_football_matches=parse_pasted_atg_matches(football_pasted_text) if football_pasted_text.strip() else []
-
-    if "fb_budget_stake" not in st.session_state: st.session_state["fb_budget_stake"]=192.0
-    if "fb_budget_rows" not in st.session_state: st.session_state["fb_budget_rows"]=192
-    # Fetch all products so the menu is driven by actual draws for the chosen date.
-    all_product_draws={}; api_errors=[]
-    for product_label, slug in FOOTBALL_PRODUCTS.items():
-        product_draws, product_error, product_source=fetch_svenska_spel_draws(slug)
-        matching=[d for d in product_draws if d.get("matches") and d.get("draw_date")==day_string]
-        if matching:
-            all_product_draws[product_label]=matching
-        if product_error: api_errors.append(f"{product_label}: {product_error}")
-    weekday=selected_day.weekday()
-    allowed_weekday={"Stryktipset": {5}, "Europatipset": {2,6}, "Topptipset": set(range(7))}
-    date_products=[name for name in FOOTBALL_PRODUCTS if name in all_product_draws and weekday in allowed_weekday[name]]
-    if not date_products:
-        # Respect the weekly schedule; do not offer a product on an unsupported weekday.
-        date_products=[]
-    current_product=st.session_state.get("fb_product","Stryktipset")
-    if current_product not in date_products and date_products:
-        current_product=date_products[0]
+        selected_day = st.session_state["shared_date"]
     with top[1]:
-        if date_products:
-            old_products=st.session_state.get("_fb_product_options")
-            if old_products != date_products:
-                st.session_state.pop("fb_product",None)
-                st.session_state["_fb_product_options"]=date_products
-            product_name=st.selectbox("Spel",date_products,index=date_products.index(current_product),key="fb_product")
-        else:
-            st.selectbox("Spel",["Inget tips för valt datum"],disabled=True,key=f"fb_no_product_{day_string}")
-            product_name=current_product
-    product=FOOTBALL_PRODUCTS.get(product_name,"stryktipset")
-    visible_draws=all_product_draws.get(product_name,[])
-    visible_draws=sorted(visible_draws,key=lambda d:(0 if any(token in str(d.get("draw_state"," ")).casefold() for token in ("open","active","upcoming","öppen","kommande","pågående")) else 1,d.get("stop_time") or "99:99",d.get("draw_number") or ""))
+        product_name=st.selectbox("Spel",list(FOOTBALL_PRODUCTS),index=list(FOOTBALL_PRODUCTS).index(product_name),key="fb_product")
+    # Product may have changed through the widget during this rerun; reload the matching cached data.
+    product=FOOTBALL_PRODUCTS[product_name]
+    if product != st.session_state.get("_fb_last_product"):
+        draws,error,source=fetch_svenska_spel_draws(product)
+        available=[d for d in draws if d.get("matches")]
+        selected_day=st.session_state["shared_date"]
+        day_string=selected_day.isoformat() if isinstance(selected_day,date) else str(selected_day)
+        visible_draws=sorted(available,key=lambda d:(0 if any(token in str(d.get("draw_state","")).casefold() for token in ("open","active","upcoming","öppen","kommande","pågående")) else 1, d.get("draw_date") or "9999-99-99", d.get("stop_time") or "99:99"))
+        st.session_state["_fb_last_product"]=product
     with top[2]:
         if visible_draws:
             draw_options=list(range(len(visible_draws)))
             pending_draw_no=st.session_state.get("fb_pending_draw_number")
             pending_index=next((i for i,d in enumerate(visible_draws) if str(d.get("draw_number"))==str(pending_draw_no)),0)
-            draw_index=st.selectbox("Omgång",draw_options,index=pending_index,
-                                    format_func=lambda i:visible_draws[i].get("label") or f"{visible_draws[i]['draw_date']} (#{visible_draws[i]['draw_number']})",
-                                    key=f"fb_draw_select_{product}_{day_string}")
+            draw_index=st.selectbox("Omgång",draw_options,index=pending_index,format_func=lambda i:visible_draws[i].get("label") or f"{visible_draws[i]['draw_date']} (#{visible_draws[i]['draw_number']})",key=f"fb_draw_select_{product}_{day_string}")
             draw=visible_draws[draw_index]
             if pending_draw_no is not None and str(draw.get("draw_number"))==str(pending_draw_no):
                 st.session_state.pop("fb_pending_draw_number",None)
         else:
-            st.selectbox("Omgång",["Ingen omgång på valt datum"],disabled=True,key=f"fb_draw_empty_{product}_{day_string}")
+            st.selectbox("Omgång",["Ingen omgång hittades"],disabled=True,key=f"fb_draw_empty_{product}_{day_string}")
             draw=None
     with top[3]:
-        model_options=["Standard (Valfri budget)","Jokersystemet 4-6-3 (192 rader)","Reducera Fritt 1/X/2 % (192 rader)","Topptipset Reducerat (16 rader)","Matematiskt system"]+list(R_SYSTEMS)+list(U_SYSTEMS)
         model=st.selectbox("Spelsätt",model_options,index=0,key="fb_system_model")
     with top[4]:
         st.number_input("Insats (kr)",min_value=0.0,step=1.0,key="fb_budget_stake",on_change=lambda:st.session_state.update(fb_budget_rows=int(st.session_state.fb_budget_stake/FOOTBALL_ROW_PRICE)))
@@ -1338,42 +1269,28 @@ def render_football_tab():
         build_clicked=st.button("⚙ Bygg system",type="primary",key="fb_build",use_container_width=True)
         auto_fill_clicked=st.button("⚙ Auto-fyll kupong",key="fb_auto_fill",use_container_width=True)
         if st.button("↻ Uppdatera omgångar",key="fb_refresh_draws",use_container_width=True):
-            st.cache_data.clear(); st.rerun()
+            st.cache_data.clear()
+            try:
+                setattr(http_session(),"_svenska_spel_primed",False)
+            except Exception:
+                pass
+            st.rerun()
 
-    if espn_fallback_clicked:
-        target_count=8 if product_name=="Topptipset" else 13
-        espn_matches,espn_errors=espn_football_matches_for_date(day_string,target_count)
-        if espn_matches:
-            st.session_state["fb_espn_fallback_matches"]={"day":day_string,"product":product_name,"matches":espn_matches}
-        else:
-            st.session_state.pop("fb_espn_fallback_matches",None)
-        if espn_errors and not espn_matches:
-            st.warning("ESPN kunde inte leverera matcher: "+" | ".join(espn_errors[:4]))
-    espn_fallback=st.session_state.get("fb_espn_fallback_matches") or {}
-    if espn_fallback.get("day")==day_string and espn_fallback.get("product")==product_name:
-        if not pasted_football_matches:
-            pasted_football_matches=espn_fallback.get("matches",[])
-        fallback_count=len(espn_fallback.get("matches",[]))
-        required_count=8 if product_name=="Topptipset" else 13
-        st.info(f"Reservläge aktivt: {fallback_count} verkliga ESPN-matcher för {day_string}. Odds/streck saknas och EV är inte verifierat.")
-        if fallback_count < required_count:
-            st.warning(f"ESPN har endast {fallback_count} matcher på valt datum; {required_count} krävs för full {product_name}-kupong. Inga matcher fylls på eller hittas på.")
+    # A pasted coupon is a standalone fallback/override when the cloud API is blocked.
     if pasted_football_matches:
-        pasted_football_shares=parse_atg_coupon_text(football_pasted_text,pasted_football_matches) if football_pasted_text.strip() else {}
-        pasted_draw_matches=[]
-        for pasted_index,m in enumerate(pasted_football_matches):
+        pasted_football_shares=parse_atg_coupon_text(football_pasted_text,pasted_football_matches)
+        pasted_draw_matches = []
+        for pasted_index, m in enumerate(pasted_football_matches):
             share=pasted_football_shares.get(pasted_index)
             folk={"one":share[0],"x":share[1],"two":share[2]} if share else {}
             pasted_draw_matches.append({"home":m["home"],"away":m["away"],"odds":{},"folk":folk,"raw":m.get("raw",{})})
-        draw={"draw_number":"pasted","draw_date":day_string,"label":"Inklistrad reservkupong" if football_pasted_text.strip() else "ESPN-reservkupong",
-              "matches":pasted_draw_matches,"draw_state":"Reservläge"}
-        st.info(f"Använder {len(pasted_draw_matches)} matcher i reservläget. Saknade odds redovisas inte som verifierat spelvärde.")
-    if api_errors and not visible_draws:
-        st.warning("Svenska Spels live-data kunde inte hämtas för valt datum: "+str(api_errors[0]))
-    if date_products:
-        st.caption("Omgångsmenyn visar endast tips för valt datum. Svenska Spel API: direktanrop utan startsidescookie, Origin eller Referer.")
-    else:
-        st.info("Inget Svenska Spel-tips hittades för valt datum enligt veckoschemat. Använd reservläget ovan eller byt datum.")
+        draw = {"draw_number": "pasted", "draw_date": day_string, "label": "Inklistrad reservkupong",
+                "matches": pasted_draw_matches, "draw_state": "Inklistrad"}
+        st.info(f"Använder {len(pasted_draw_matches)} matcher från inklistrad reservkupong. Saknade odds redovisas inte som verifierat spelvärde.")
+    if error:
+        st.warning("Svenska Spels live-data kunde inte hämtas: "+str(error))
+    if source:
+        st.caption("Källa: Svenska Spels draw-API · gemensam cookiebärande session.")
     budget=float(st.session_state["fb_budget_stake"]); target_rows=int(st.session_state["fb_budget_rows"])
     if draw is None:
         col_left,col_right=st.columns([2.25,1.05])
@@ -1547,6 +1464,50 @@ def fetch_espn_standings_strengths(sport: str) -> dict:
     return strengths
 
 
+def attach_espn_standings_to_kambi_payload(payload: Any, sport_label: str):
+    """Attach ESPN team-specific standings strength to Kambi events when records are absent."""
+    standings = fetch_espn_standings_strengths(sport_label)
+    if not standings:
+        return payload
+
+    for event in walk_dicts(payload):
+        if not isinstance(event, dict):
+            continue
+        participants = event.get("participants") or []
+        home = clean(event.get("homeName") or event.get("homeTeam") or "")
+        away = clean(event.get("awayName") or event.get("awayTeam") or "")
+        if participants:
+            home_participant = next(
+                (part for part in participants
+                 if isinstance(part, dict) and str(part.get("participantId", "")).casefold() in ("1", "home")),
+                None,
+            )
+            away_participant = next(
+                (part for part in participants
+                 if isinstance(part, dict) and str(part.get("participantId", "")).casefold() in ("2", "away")),
+                None,
+            )
+            if home_participant:
+                home = home or clean(home_participant.get("name"))
+            if away_participant:
+                away = away or clean(away_participant.get("name"))
+        name = clean(event.get("name") or event.get("englishName"))
+        if (not home or not away) and " - " in name:
+            parsed_home, parsed_away = [part.strip() for part in name.split(" - ", 1)]
+            home = home or parsed_home
+            away = away or parsed_away
+
+        if home and not clean(event.get("espn_home_record")):
+            home_pct = standings.get(_espn_team_key(home))
+            if home_pct is not None:
+                event["espn_home_record"] = f"PCT:{home_pct:.5f}"
+        if away and not clean(event.get("espn_away_record")):
+            away_pct = standings.get(_espn_team_key(away))
+            if away_pct is not None:
+                event["espn_away_record"] = f"PCT:{away_pct:.5f}"
+    return payload
+
+
 @st.cache_data(ttl=90, show_spinner=False)
 def fetch_kambi(sport: str):
     """Fetch Kambi's Unibet Sweden feed, then live-open, then ESPN fixtures as a no-odds fallback."""
@@ -1583,6 +1544,12 @@ def fetch_kambi(sport: str):
                 payload = {"events": grouped}
             normalized = parse_kambi(payload, "Hockey" if sport == "ice_hockey" else "Fotboll")
             if normalized:
+                # Add standings-based team strength even when Kambi is healthy but
+                # its event payload has no ESPN records. This keeps Daily 5/Big 9
+                # match profiles team-specific instead of falling back to a flat prior.
+                payload = attach_espn_standings_to_kambi_payload(
+                    payload, "Hockey" if sport == "ice_hockey" else "Fotboll"
+                )
                 return payload, None
             errors.append(f"{source}: HTTP 200 men inga matcher kunde tolkas")
         except Exception as exc:
@@ -1642,7 +1609,9 @@ def fetch_kambi(sport: str):
                                    "espn_home_record": home_record, "espn_away_record": away_record,
                                    "espn_over_under": over_under, "espn_odds_details": odds_details})
             if events:
-                return {"events": events}, "Kambi saknas; visar riktiga matcher från ESPN. Odds saknas och EV är därför inte verifierat."
+                fallback_payload = {"events": events}
+                fallback_payload = attach_espn_standings_to_kambi_payload(fallback_payload, sport_label)
+                return fallback_payload, "Kambi saknas; visar riktiga matcher från ESPN. Odds saknas och EV är därför inte verifierat."
         else:
             errors.append(f"ESPN fallback: HTTP {response.status_code}")
     except Exception as exc:
@@ -2210,13 +2179,10 @@ def render_calendar_tab():
     base_day = st.session_state["shared_date"]
     st.session_state["active_day"] = base_day.isoformat()
     day_specs=[("I dag",base_day), ("I morgon",base_day+timedelta(days=1)), ("Övermorgon",base_day+timedelta(days=2))]
-    day_map={}; calendar_errors=[]
-    for _, day_value in day_specs:
-        one_day, one_errors=atg_calendar_days(day_value.isoformat())
-        day_map.update({d:payload for d,payload in one_day})
-        calendar_errors.extend(one_errors)
-    if calendar_errors:
-        st.warning("Kalenderfel: "+" | ".join(calendar_errors[:3]))
+    all_days,errors=atg_calendar_days(base_day.isoformat())
+    day_map={d:payload for d,payload in all_days}
+    if errors:
+        st.warning("Kalenderfel: "+" | ".join(errors[:3]))
     cols=st.columns(3)
     for col,(heading,day_value) in zip(cols,day_specs):
         with col:
@@ -2262,6 +2228,10 @@ def main():
     with refresh_col:
         if st.button("↻ Uppdatera live-data", key="global_refresh"):
             st.cache_data.clear()
+            try:
+                setattr(http_session(), "_svenska_spel_primed", False)
+            except Exception:
+                pass
             st.rerun()
     with status_col:
         st.caption("Automatisk datahämtning · ATG · Svenska Spel · Kambi · Football-Data · Dixon–Coles")
