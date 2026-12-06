@@ -1413,6 +1413,59 @@ def render_football_tab():
 
 
 # ------------------------------ Kambi / Daily 5 -------------------------------
+
+
+def _espn_team_key(value: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", clean(value).casefold())
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def fetch_espn_standings_strengths(sport: str) -> dict:
+    """Fetch team-specific strength values from ESPN's public standings API."""
+    if sport == "Hockey":
+        url = "https://site.api.espn.com/apis/v2/sports/hockey/nhl/standings"
+    else:
+        url = "https://site.api.espn.com/apis/v2/sports/soccer/eng.1/standings"
+    data, error = get_json(url, timeout=12)
+    if error or not isinstance(data, dict):
+        return {}
+    strengths = {}
+    for node in walk_dicts(data):
+        team = node.get("team")
+        stats = node.get("stats") or node.get("statistics") or []
+        if not isinstance(team, dict):
+            continue
+        if isinstance(stats, dict):
+            stats = list(stats.values())
+        values = {}
+        for stat in stats if isinstance(stats, list) else []:
+            if not isinstance(stat, dict):
+                continue
+            key = clean(stat.get("name") or stat.get("abbreviation") or stat.get("shortDisplayName")).casefold()
+            value = sf(stat.get("value"), float("nan"))
+            if key and math.isfinite(value):
+                values[key] = value
+        pct = next((values[k] for k in ("winpercent", "winpct", "winningpercentage", "winpercentage") if k in values), None)
+        wins = next((values[k] for k in ("wins", "win") if k in values), None)
+        losses = next((values[k] for k in ("losses", "loss") if k in values), None)
+        draws = next((values[k] for k in ("ties", "draws", "otlosses", "overtime losses") if k in values), 0.0)
+        if pct is None and wins is not None and losses is not None and wins + losses + draws > 0:
+            if sport == "Hockey":
+                pct = (2.0 * wins + draws) / (2.0 * (wins + losses + draws))
+            else:
+                pct = wins / (wins + losses + draws)
+        if pct is None:
+            continue
+        pct = float(np.clip(pct, 0.0, 1.0))
+        name = team.get("displayName") or team.get("name") or team.get("shortDisplayName")
+        team_id = str(team.get("id") or "")
+        if name:
+            strengths[_espn_team_key(name)] = pct
+        if team_id:
+            strengths["id:" + team_id] = pct
+    return strengths
+
+
 @st.cache_data(ttl=90, show_spinner=False)
 def fetch_kambi(sport: str):
     """Fetch Kambi's Unibet Sweden feed, then live-open, then ESPN fixtures as a no-odds fallback."""
@@ -1463,6 +1516,8 @@ def fetch_kambi(sport: str):
         response = session.get(espn_url, timeout=12, headers=headers)
         if response.status_code == 200:
             data = response.json()
+            sport_label = "Hockey" if sport == "ice_hockey" else "Fotboll"
+            standings = fetch_espn_standings_strengths(sport_label)
             events = []
             for item in data.get("events", []) if isinstance(data, dict) else []:
                 competitions = item.get("competitions") or []
@@ -1476,7 +1531,8 @@ def fetch_kambi(sport: str):
                         records = comp.get("records") or []
                         if isinstance(records, dict):
                             records = [records]
-                        return clean(next((r.get("summary") or r.get("displayValue") for r in records if isinstance(r, dict)), ""))
+                        return clean(next((r.get("summary") or r.get("displayValue") for r in records
+                                           if isinstance(r, dict) and clean(r.get("summary") or r.get("displayValue")) not in ("", "-", "—")), ""))
                     competition_odds = competitions[0].get("odds") or [] if competitions else []
                     if isinstance(competition_odds, dict):
                         competition_odds = [competition_odds]
@@ -1490,9 +1546,19 @@ def fetch_kambi(sport: str):
                             over_under = candidate
                             odds_details = clean(odd.get("details") or odd.get("provider", {}).get("name", ""))
                             break
+                    home_record = record_summary(home_comp)
+                    away_record = record_summary(away_comp)
+                    if not home_record:
+                        home_pct = standings.get("id:" + str((home_comp.get("team") or {}).get("id", "")))
+                        if home_pct is None: home_pct = standings.get(_espn_team_key(home))
+                        if home_pct is not None: home_record = f"PCT:{home_pct:.5f}"
+                    if not away_record:
+                        away_pct = standings.get("id:" + str((away_comp.get("team") or {}).get("id", "")))
+                        if away_pct is None: away_pct = standings.get(_espn_team_key(away))
+                        if away_pct is not None: away_record = f"PCT:{away_pct:.5f}"
                     events.append({"id": item.get("id"), "eventId": item.get("id"), "name": f"{home} - {away}",
                                    "homeName": home, "awayName": away, "start": item.get("date"), "participants": [],
-                                   "espn_home_record": record_summary(home_comp), "espn_away_record": record_summary(away_comp),
+                                   "espn_home_record": home_record, "espn_away_record": away_record,
                                    "espn_over_under": over_under, "espn_odds_details": odds_details})
             if events:
                 return {"events": events}, "Kambi saknas; visar riktiga matcher från ESPN. Odds saknas och EV är därför inte verifierat."
@@ -1571,6 +1637,10 @@ def parse_kambi(payload:Any,sport_label:str):
 
 def _espn_record_strength(summary: str, sport: str) -> float | None:
     """Return a bounded team strength from ESPN W-L-(D/OTL) records."""
+    pct_match = re.search(r"PCT:([0-9]*\.?[0-9]+)", str(summary or ""), re.I)
+    if pct_match:
+        try: return float(np.clip(float(pct_match.group(1)), 0.0, 1.0))
+        except Exception: return None
     nums = [int(x) for x in re.findall(r"\d+", str(summary or ""))]
     if len(nums) < 2:
         return None
@@ -1856,18 +1926,18 @@ def render_daily_big_tab():
         if shares:
             model["atg_shares"] = shares
             share_probs = norm_probs(shares)
-            # With no Kambi prices, retain a transparent Dixon-Coles/Poisson prior and
-            # blend in the pasted ATG pool shares. Without historical league data the
-            # DC helper deliberately falls back to conservative neutral goal rates.
+            # ESPN's match-specific probabilities are the model baseline when
+            # bookmaker markets are absent. Blend only the pasted ATG pool shares.
             if not model.get("market_available"):
-                dc_probs, dc_note, lambdas = dixon_coles_probs(pd.DataFrame(), match["home"], match["away"])
-                model["result_prob"] = norm_probs(.70 * dc_probs + .30 * share_probs).tolist()
-                model["fallback_note"] = f"{dc_note} ATG-streck vägs in 30 %; λ={lambdas[0]:.2f}/{lambdas[1]:.2f}."
+                model["result_prob"] = norm_probs(.70 * np.asarray(model["result_prob"]) + .30 * share_probs).tolist()
                 model["prob"] = norm_probs([
                     model["result_prob"][("1", "X", "2").index(label[0])] *
                     (model["p_over"] if label.endswith("Ö") else 1-model["p_over"])
                     for label in model["labels"]
                 ]).tolist()
+                model["fallback_note"] = (f"{model.get('probability_source', 'ESPN-modell')} + "
+                                           f"{model.get('total_source', 'totalmodell')}; ATG-streck vägs in 30 %. "
+                                           "Inga verifierade marknadsodds.")
             else:
                 model["result_prob"] = norm_probs(.85 * np.asarray(model["result_prob"]) + .15 * share_probs).tolist()
                 adjusted=[]
@@ -1878,13 +1948,11 @@ def render_daily_big_tab():
                     adjusted.append(.85*float(model["prob"][j])+.15*crowd_joint)
                 model["prob"]=norm_probs(adjusted).tolist()
         elif not model.get("market_available"):
-            dc_probs, dc_note, lambdas = dixon_coles_probs(pd.DataFrame(), match["home"], match["away"])
-            model["result_prob"] = dc_probs.tolist()
-            model["fallback_note"] = f"{dc_note} Kambi-odds saknas; inga verifierade EV-värden."
-            # Keep the six-outcome beam functional while clearly marking prices unavailable.
-            for j, label in enumerate(model["labels"]):
-                model["prob"][j] = float(dc_probs[("1","X","2").index(label[0])] * (model["p_over"] if label.endswith("Ö") else 1-model["p_over"]))
-            model["prob"] = norm_probs(model["prob"]).tolist()
+            # Preserve match-specific ESPN probabilities from kambi_six_outcomes().
+            # Do not replace them with a neutral Dixon-Coles prior on an empty frame.
+            model["fallback_note"] = (f"{model.get('probability_source', 'ESPN-modell')} + "
+                                       f"{model.get('total_source', 'totalmodell')}; "
+                                       "Kambi-odds saknas och EV är inte verifierat.")
     max_xo=1 if kind.startswith("Daily 5") else 2
     selections,rows=beam_coupon(models,row_budget,max_xo)
     actual_stake=rows*row_price
@@ -1917,7 +1985,7 @@ def render_daily_big_tab():
             submit_bet("ATG Sport",kind,actual_stake,rows,summary,{"matches":[m["id"] for m in selected_matches],"selections":selections,"row_price":row_price})
             st.success("Kupongen sparad i submitted_bets.json.")
     if not all(m["market_available"] for m in models):
-        st.caption("Obs: Kambi-odds saknas för minst en match. Kupongen kan ändå byggas med Dixon–Coles/Poisson-prior och, när du klistrat in dem, ATG-streckprocent. Odds/EV markeras inte som verifierade utan marknadspriser.")
+        st.caption("Obs: Kambi-odds saknas för minst en match. Kupongen kan ändå byggas med matchspecifik ESPN-lagstyrka/totalmodell och, när du klistrat in dem, 70/30-blandning med ATG-streckprocent. Odds/EV markeras inte som verifierade utan marknadspriser.")
 
 
 def render_card_actions(prefix: str, kind: str, product: str, stake: float, rows: int, description: str, copy_text: str, metadata: dict | None = None):
