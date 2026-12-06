@@ -12,6 +12,7 @@ from typing import Any, Iterable
 import numpy as np
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 try:
     from curl_cffi import requests as curl_requests
@@ -318,28 +319,6 @@ def atg_calendar_days(start_day: str):
 
 
 @st.cache_data(ttl=180, show_spinner=False)
-def atg_product_games(product: str, daystr: str):
-    """Fetch product-specific ATG games in addition to the calendar feed."""
-    payload, error = get_json(f"{ATG_BASE}/products/{product}")
-    if error or not payload:
-        return [], error
-    games=[]
-    for node in walk_dicts(payload):
-        gid=node.get("id") or node.get("gameId")
-        if not gid:
-            continue
-        name=clean(node.get("name") or node.get("productName") or product)
-        start=clean(node.get("startTime") or node.get("start") or node.get("date") or "")
-        track=node.get("track") or {}
-        if isinstance(track,dict): track=track.get("name","")
-        # Avoid treating arbitrary nested horse/race IDs as games.
-        if any(k in node for k in ("races", "gameType", "productName", "pool")) or "startTime" in node:
-            games.append({"id":str(gid),"name":name,"track":clean(track),"start":start,"day":daystr})
-    unique={g["id"]:g for g in games}
-    return list(unique.values()), None
-
-
-@st.cache_data(ttl=180, show_spinner=False)
 def atg_game_cached(game_id: str):
     return get_json(f"{ATG_BASE}/games/{game_id}")
 
@@ -356,7 +335,8 @@ def calendar_games(payload: Any, daystr: str):
     out=[]; seen=set()
     for x in walk_dicts(payload):
         gid=x.get("id")
-        if gid and str(gid) not in seen and any(k in x for k in ("name","productName","type","startTime")):
+        # Only calendar game IDs (for example V85_...) are valid /games/{id} identifiers.
+        if gid and "_" in str(gid) and str(gid) not in seen and any(k in x for k in ("name","productName","type","startTime")):
             seen.add(str(gid)); out.append({"id":str(gid),"name":clean(x.get("name") or x.get("productName") or x.get("type")),"track":clean(x.get("track") if isinstance(x.get("track"),str) else (x.get("track") or {}).get("name")),"start":clean(x.get("startTime") or x.get("start") or ""),"day":daystr})
     return out
 
@@ -455,7 +435,7 @@ def analyse_horses(runners: list[dict], track: str, day: date):
         if h["scratched"]: rank="STR"; points=0
         else:
             rank="A" if active_rank<2 else "B" if active_rank<4 else "C"
-            points={"A":3,"B":2,"C":1}[rank]
+            points={"A":1,"B":2,"C":3}[rank]
             active_rank+=1
         h["rank"]=rank; h["points"]=points
         h["overbet"]=(h["market_pct_norm"]>=68 and h["ev"]<=-10)
@@ -571,11 +551,7 @@ def render_trav_tab():
     if errors: st.warning("Vissa ATG-datum kunde inte hämtas: "+" | ".join(errors[:3]))
     games=[]
     for ds,payload in days: games.extend(calendar_games(payload,ds))
-    product_games, product_error = atg_product_games(product.lower(), day.isoformat())
-    if product_error:
-        st.caption(f"ATG produktlista ({product}) kunde inte hämtas; kalendern används: {product_error}")
-    games.extend(product_games)
-    # Also expose every known game form in the selector; an empty product feed is not fatal.
+    # Calendar/day is the only ATG discovery endpoint; invalid numeric IDs are filtered above.
     unique_games={g["id"]:g for g in games}
     games=list(unique_games.values())
     relevant=[g for g in games if product.lower() in (g["name"]+" "+g["id"]).lower()]
@@ -631,16 +607,25 @@ def render_trav_tab():
         with st.popover("▣ Kopiera till ombud / Tillsammans",use_container_width=True): st.text_area("Kopierbar ATG-kupong",receipt,height=180,key="trav_receipt_copy")
         if st.button("✅ Markera som inlämnad",key="trav_submit",use_container_width=True):
             submit_bet("Trav",product,actual_stake,row_count,receipt,{"game_id":game["id"],"picks":selections}); st.success("Travkupongen sparad i submitted_bets.json.")
-        with st.expander("📊 Hästanalys · A-B-C-rank & Poäng (1–3)"):
-            st.caption("Sortering efter ai_pct: topp 2 A · 3p, plats 3–4 B · 2p, resterande C · 1p. Strukna markeras STR.")
-            summary_rows=[]
-            for i,analys in enumerate(race_analyses):
-                groups={rank:[] for rank in ("A","B","C")}
-                for h in analys:
-                    if h["rank"] in groups:
-                        groups[h["rank"]].append(f'{h["number"]} {h["name"]} ({h["points"]}p)')
-                summary_rows.append({"Avd":f"Avd {i+1}","A (3p)":", ".join(groups["A"]),"B (2p)":", ".join(groups["B"]),"C (1p)":", ".join(groups["C"][:8]) + (" …" if len(groups["C"])>8 else "")})
-            st.dataframe(pd.DataFrame(summary_rows),use_container_width=True,hide_index=True)
+
+    # Full-width analysis below the complete coupon/receipt layout.
+    st.markdown("### 📊 Hästanalys · A-B-C-rank & Poäng (A=1p · B=2p · C=3p)")
+    st.caption("Lägst poäng är bäst. A = de två högst rankade aktiva hästarna, B = plats 3–4, C = övriga aktiva hästar. STR = struken.")
+    for i, analys in enumerate(race_analyses):
+        groups={rank:[] for rank in ("A","B","C")}; scratched=[]
+        for h in analys:
+            label=f'{h["number"]} {h["name"]}'
+            if h.get("scratched") or h.get("rank")=="STR": scratched.append(label)
+            elif h.get("rank") in groups: groups[h["rank"]].append(label)
+        lines = [
+            f"**Avd {i+1}**",
+            f"🟢 **A · 1p:** {', '.join(groups['A']) or '—'}",
+            f"🔵 **B · 2p:** {', '.join(groups['B']) or '—'}",
+            f"⚪ **C · 3p:** {', '.join(groups['C']) or '—'}",
+            f"🚫 **STR:** {', '.join(scratched) or '—'}",
+        ]
+        st.markdown("  \n".join(lines))
+        st.divider()
 
 
 # ------------------------------ football --------------------------------------
@@ -752,60 +737,48 @@ def _normalize_draw_matches(events: list[dict]) -> list[dict]:
 
 @st.cache_data(ttl=180, show_spinner=False)
 def fetch_svenska_spel_draws(product: str):
-    """Fetch every draw and its detail events using one cookie-bearing browser session."""
+    """Try both public API hosts with Chrome impersonation and report actionable diagnostics."""
     prime_error=prime_svenska_session()
     slugs=[product]
     if product=="topptipset":
         slugs=["topptipset", "topptipsetfamily"]
+    hosts=["https://api.spela.svenskaspel.se", "https://api.www.svenskaspel.se"]
     errors=[]; collected=[]; used_urls=[]
-    list_urls=[f"https://api.spela.svenskaspel.se/draw/1/{slug}/draws" for slug in slugs]
-    # User-requested generic Topptipset fallback endpoint.
-    if product=="topptipset":
-        list_urls.append("https://api.spela.svenskaspel.se/draw/1/draws")
-    for list_url in list_urls:
-        payload,err=get_json(list_url,timeout=18)
-        if err:
-            errors.append(f"{list_url.rsplit('/',2)[-2]}: {err}")
-            continue
-        used_urls.append(list_url)
-        draws=_extract_draw_list(payload)
-        # Generic /draw/1/draws may return several products; retain only matching product draws when tagged.
-        for draw in draws:
-            draw_no=_dig_first(draw,("drawNumber","number","id","drawId"))
-            if draw_no is None:
+    for host in hosts:
+        for slug in slugs:
+            list_url=f"{host}/draw/1/{slug}/draws"
+            payload,err=get_json(list_url,timeout=18)
+            if err:
+                errors.append(f"{host} · {slug}: {err}")
                 continue
-            draw_product=clean(_dig_first(draw,("productName","product","gameName","name")) or "")
-            if list_url.endswith("/draws") and list_url.endswith("/draw/1/draws") and draw_product:
-                if product not in draw_product.lower() and not (product=="topptipset" and "topptipset" in draw_product.lower()):
+            used_urls.append(list_url)
+            draws=_extract_draw_list(payload)
+            if not draws:
+                errors.append(f"{host} · {slug}: HTTP 200 men svaret innehöll 0 identifierbara omgångar")
+                continue
+            for draw in draws:
+                draw_no=_dig_first(draw,("drawNumber","number","id","drawId"))
+                if draw_no is None:
                     continue
-            events=_extract_events(draw)
-            # Fetch the detail endpoint for every listed draw; prefer its full drawEvents payload.
-            detail_errors=[]
-            detail_slugs=[list_url.split("/draw/1/",1)[1].split("/draws",1)[0]]
-            if detail_slugs[0]=="draws":
-                detail_slugs=slugs
-            for detail_slug in detail_slugs:
-                detail_url=f"https://api.spela.svenskaspel.se/draw/1/{detail_slug}/draws/{draw_no}"
+                events=_extract_events(draw)
+                detail_errors=[]
+                detail_url=f"{host}/draw/1/{slug}/draws/{draw_no}"
                 detail,detail_err=get_json(detail_url,timeout=18)
                 if detail_err:
                     detail_errors.append(detail_err)
-                    continue
-                detail_events=_extract_events(detail)
-                if detail_events:
-                    events=detail_events
-                    merged=dict(draw); merged.update(detail if isinstance(detail,dict) else {})
-                    draw=merged
-                    break
-            matches=_normalize_draw_matches(events)
-            state=clean(_dig_first(draw,("drawState","state","status")) or "Okänd status")
-            date_value=_draw_date_value(draw)
-            stop=_draw_stop_label(draw)
-            name=clean(_dig_first(draw,("drawName","productName","name","gameName")) or product.title())
-            label=f"{name} · {date_value or 'Datum saknas'}"
-            if stop: label+=f" · Stopp {stop}"
-            label+=f" (#{draw_no})"
-            collected.append({"draw_number":str(draw_no),"draw_state":state,"draw_date":date_value,"stop_time":stop,"name":name,"label":label,"matches":matches,"raw":draw,"detail_error":"; ".join(detail_errors) if detail_errors else None})
-    # Deduplicate draws returned by both Topptipset endpoints.
+                else:
+                    detail_events=_extract_events(detail)
+                    if detail_events:
+                        events=detail_events
+                        merged=dict(draw); merged.update(detail if isinstance(detail,dict) else {}); draw=merged
+                matches=_normalize_draw_matches(events)
+                state=clean(_dig_first(draw,("drawState","state","status")) or "Okänd status")
+                date_value=_draw_date_value(draw); stop=_draw_stop_label(draw)
+                name=clean(_dig_first(draw,("drawName","productName","name","gameName")) or product.title())
+                label=f"{name} · {date_value or 'Datum saknas'}"
+                if stop: label+=f" · Stopp {stop}"
+                label+=f" (#{draw_no})"
+                collected.append({"draw_number":str(draw_no),"draw_state":state,"draw_date":date_value,"stop_time":stop,"name":name,"label":label,"matches":matches,"raw":draw,"detail_error":"; ".join(detail_errors) if detail_errors else None,"api_host":host})
     unique={}
     for draw in collected:
         key=(draw["draw_number"],draw["draw_date"])
@@ -814,7 +787,14 @@ def fetch_svenska_spel_draws(product: str):
             unique[key]=draw
     collected=list(unique.values())
     collected.sort(key=lambda d:(d["draw_date"] or "9999-99-99",d["stop_time"] or "99:99",d["draw_number"]))
-    error=None if collected else " | ".join(errors) if errors else (prime_error or "API:t returnerade inga omgångar.")
+    if collected:
+        error=None
+    else:
+        proxy_ready=bool(secret("PROXY_USER") and secret("PROXY_PASS") and secret("PROXY_HOST"))
+        proxy_note=("Proxy är konfigurerad i Streamlit Secrets." if proxy_ready else "Proxy saknas: lägg PROXY_USER, PROXY_PASS och PROXY_HOST i Streamlit Secrets om API:t blockerar serverns IP.")
+        error="Ingen omgång hittades. "+proxy_note
+        if prime_error: error+=" "+prime_error
+        if errors: error+=" API-försök: "+" | ".join(errors[:8])
     return collected,error,"; ".join(used_urls)
 
 
@@ -1546,6 +1526,22 @@ def render_daily_big_tab():
     if not all(m["market_available"] for m in models):
         st.caption("Obs: där Kambi saknar antingen 1X2- eller Ö/U-odds visas en neutral sannolikhetsprior. EV redovisas då som saknas; kombinationsoddsen är en oberoende approximation där båda marknaderna finns.")
 
+
+def render_card_actions(prefix: str, kind: str, product: str, stake: float, rows: int, description: str, copy_text: str, metadata: dict | None = None):
+    """Render browser-side clipboard action and a persistent submitted-bet action."""
+    safe_text=json.dumps(copy_text, ensure_ascii=False)
+    html=f"""<div style='display:flex;gap:8px;align-items:center;margin:6px 0 10px'>
+    <button id='copy_{prefix}' style='background:#fff;border:1px solid #94a3b8;border-radius:7px;padding:7px 11px;font-weight:700;cursor:pointer'>▣ Kopiera spel</button>
+    <span id='copymsg_{prefix}' style='font:12px Segoe UI;color:#475569'></span></div>
+    <script>
+    const b=document.getElementById('copy_{prefix}');
+    b.addEventListener('click',async()=>{{try{{await navigator.clipboard.writeText({safe_text});document.getElementById('copymsg_{prefix}').textContent='Kopierat!';}}catch(e){{document.getElementById('copymsg_{prefix}').textContent='Kopiering blockerades av webbläsaren.';}}}});
+    </script>"""
+    components.html(html,height=48)
+    if st.button("✅ Markera som inlämnad",key=f"{prefix}_submit",use_container_width=True):
+        submit_bet(kind,product,stake,rows,description,metadata or {})
+        st.success(f"{product} sparat som inlämnat.")
+
 # ------------------------------ single games ----------------------------------
 def render_single_bets_tab():
     st.markdown("### 🎯 DD/LD & Enloppsspel")
@@ -1568,8 +1564,8 @@ def render_single_bets_tab():
             dd_rows=math.prod(max(1,len([h for h in hs if not h.get("scratched") and (not selections[-2+i] or h["number"] in selections[-2+i])])) for i,hs in enumerate(last))
             dd_stake=st.number_input("DD/LD · Insats per rad (kr)",min_value=0.0,value=1.0,step=.5,key="single_dd_price")
             st.caption(f"Kombinationer i underlaget: {dd_rows} · beräknad insats {dd_rows*dd_stake:.2f} kr (utdelningsodds ej tillgängliga)")
-            if st.button("Registrera DD/LD-underlag",key="single_dd_submit"):
-                submit_bet("Trav","DD/LD",dd_rows*dd_stake,dd_rows,"Aktivt DD/LD-underlag",{"selections":selections[-2:]})
+            dd_text="DD/LD\n"+"\n".join(f"Avd {i+1}: "+", ".join(f"{h['number']} {h['name']}" for h in hs if not h.get("scratched") and (not selections[-2+offset] or h["number"] in selections[-2+offset])) for offset,hs in enumerate(last))
+            render_card_actions("single_dd","Trav","DD/LD",dd_rows*dd_stake,dd_rows,"Aktivt DD/LD-underlag",dd_text,{"selections":selections[-2:]})
             st.markdown('</div>',unsafe_allow_html=True)
 
             st.markdown('<div class="atg-card"><div class="atg-card-top">TOP7 · rankade hästar i bästa loppet</div>',unsafe_allow_html=True)
@@ -1582,6 +1578,8 @@ def render_single_bets_tab():
                 st.write("2:a–3:e: "+" · ".join(f"#{h['number']} {h['name']}" for h in top7_horses[1:3]))
                 st.write("4:e–7:e: "+" · ".join(f"#{h['number']} {h['name']}" for h in top7_horses[3:7]))
             st.caption("Top7 är ett rankningsunderlag från en avdelning; officiella ATG-marknadsrader/utdelningsodds måste verifieras separat.")
+            top7_text="TOP7 · Avd "+(str(top7_race[0]) if top7_race else "-")+"\n"+"\n".join(f"{i+1}. #{h['number']} {h['name']}" for i,h in enumerate(top7_horses))
+            render_card_actions("single_top7","Trav","Top7",1.0,1,top7_text,top7_text,{"race":top7_race[0] if top7_race else None,"horses":[h["number"] for h in top7_horses]})
             st.markdown('</div>',unsafe_allow_html=True)
 
             st.markdown('<div class="atg-card"><div class="atg-card-top">TRIO · 1:a + 3 motbud</div>',unsafe_allow_html=True)
@@ -1594,6 +1592,9 @@ def render_single_bets_tab():
                     spike_number = top7_horses[0]["number"]
                     st.write("Sex kombinationer: " + " · ".join(f'{spike_number}-{second}-{third}' for second, third in trio_orders))
                 st.caption("Kombinationsunderlag: spiken först och två av tre motbud i ordnad följd. ATG:s aktuella Trio-pris behöver kontrolleras separat.")
+            trio_text="TRIO\n"+"\n".join(f"{top7_horses[0]['number']}-{second}-{third}" for second,third in trio_orders) if top7_horses and len(top7_horses)>=4 else "TRIO · underlag saknas"
+            trio_count=len(trio_orders) if top7_horses and len(top7_horses)>=4 else 0
+            render_card_actions("single_trio","Trav","Trio",float(trio_count),trio_count,trio_text,trio_text,{"combinations":trio_orders if top7_horses and len(top7_horses)>=4 else []})
             st.markdown('</div>',unsafe_allow_html=True)
 
             st.markdown('<div class="atg-card"><div class="atg-card-top">VINNARE / PLATS · EV+</div>',unsafe_allow_html=True)
@@ -1602,6 +1603,8 @@ def render_single_bets_tab():
             if value_horses:
                 for h in value_horses: st.write(f"#{h['number']} {h['name']} · odds {h['odds']:.2f} · AI {h['ai_pct']:.1f}% · EV {h['ev']:+.1f}%")
             else: st.caption("Inga positiva vinnar-EV hittades med tillgängliga odds. Platsodds saknas i den hämtade datan.")
+            value_text="VINNARE / PLATS · EV+\n"+"\n".join(f"#{h['number']} {h['name']} · odds {h['odds']:.2f} · EV {h['ev']:+.1f}%" for h in value_horses)
+            render_card_actions("single_winplace","Trav","Vinnare/Plats",float(len(value_horses)),len(value_horses),value_text,value_text,{"horses":[h["number"] for h in value_horses]})
             st.markdown('</div>',unsafe_allow_html=True)
         else:
             st.info("Välj och analysera en ATG-omgång i Trav-fliken först.")
