@@ -245,9 +245,10 @@ def fetch_atg_games(date_str):
         cur_str = cur_dt.strftime("%Y-%m-%d")
         dag_lbl = veckodagar[cur_dt.weekday()]
         for b in atg_bases:
-            r = smart_get(f"{b}/calendar/day/{cur_str}", timeout=10)
+            r = smart_get(f"{b}/calendar/day/{cur_str}", timeout=10, expect_json=True)
             if r is None:
-                r = smart_get(f"{b}/calendar/{cur_str}", timeout=10)
+                r = smart_get(f"{b}/calendar/{cur_str}", timeout=10, expect_json=True)
+
             if r is not None:
                 cjson = r.json()
                 for container in ("games", "results"):
