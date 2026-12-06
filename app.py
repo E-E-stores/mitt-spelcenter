@@ -777,7 +777,7 @@ def fetch_kambi_live_pool(sport_key="football", count=5):
     except Exception:
         return []
         
-        def parse_atg_game_json(gjson, fallback_date=None):
+    def parse_atg_game_json(gjson, fallback_date=None):
     if not isinstance(gjson, dict) or not gjson.get("races"):
         return None
     raw_races = gjson["races"]
