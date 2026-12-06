@@ -70,7 +70,7 @@ _P_USER = "djuvdbdx-rotate:j6fd2894upmq"
 _P_HOST = "p.webshare.io:80"
 PROXIES = {"http": f"http://{_P_USER}@{_P_HOST}/", "https": f"http://{_P_USER}@{_P_HOST}/"}
 
-_try:
+try:
     from curl_cffi import requests as cffi_requests
     _HTTP_SESSION = cffi_requests.Session(impersonate="chrome")
     _USE_CFFI = True
