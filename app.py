@@ -70,20 +70,23 @@ _P_USER = "djuvdbdx-rotate:j6fd2894upmq"
 _P_HOST = "p.webshare.io:80"
 PROXIES = {"http": f"http://{_P_USER}@{_P_HOST}/", "https": f"http://{_P_USER}@{_P_HOST}/"}
 
-def smart_get(url, referer=None, timeout=12, expect_json=False):
+def smart_get(url, referer=None, timeout=12, expect_json=True):
     hdrs = dict(HEADERS)
     if referer:
         hdrs["Referer"] = referer
-    for prx in (None, PROXIES):
+    for prx in (PROXIES, None):
         try:
             r = requests.get(url, headers=hdrs, proxies=prx, timeout=timeout)
             if r.status_code == 200:
-                if expect_json:
-                    _ = r.json()
+                if expect_json and not url.endswith(".csv"):
+                    data = r.json()
+                    if not isinstance(data, dict):
+                        continue
                 return r
         except Exception:
             pass
     return None
+
 
 
 def load_bets():
