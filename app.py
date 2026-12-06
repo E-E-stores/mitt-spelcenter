@@ -101,6 +101,25 @@ def inject_css():
     """, unsafe_allow_html=True)
 
 # ------------------------------ network ---------------------------------------
+
+def init_shared_date():
+    """Initialize the one canonical date shared by Calendar, Trav and Football."""
+    if "shared_date" not in st.session_state:
+        st.session_state["shared_date"] = date.today()
+
+
+def sync_shared_date_from_widget(widget_key: str):
+    """Copy a tab-specific date widget value to the shared date in on_change."""
+    value = st.session_state.get(widget_key)
+    if isinstance(value, date):
+        st.session_state["shared_date"] = value
+
+
+def prepare_date_widget(widget_key: str):
+    """Seed each uniquely keyed widget from shared_date before rendering it."""
+    init_shared_date()
+    st.session_state[widget_key] = st.session_state["shared_date"]
+
 def secret(name: str, default: str = "") -> str:
     try:
         val = st.secrets.get(name, default)
@@ -487,9 +506,10 @@ def build_trav_selections(race_analyses:list[list[dict]], budget_rows:int, max_s
 def render_trav_tab():
     st.markdown("### 🐎 Trav · ATG")
     top=st.columns([1.45,1.0,1.0,1.2,1.0])
-    if "selected_date" not in st.session_state: st.session_state["selected_date"]=date.today()
+    init_shared_date()
     with top[0]:
-        selected_day=st.date_input("Datum",key="selected_date")
+        prepare_date_widget("trav_date")
+        selected_day=st.date_input("Datum",key="trav_date",on_change=sync_shared_date_from_widget,args=("trav_date",))
         product=st.selectbox("Omgång / Streckspel",TRAV_FORMS,key="trav_form")
     # budget sync values are displayed as the only two numeric controls in the top panel.
     row_price=TRAV_ROW_PRICES[product]
@@ -979,14 +999,13 @@ def build_official_family_rows(name:str,selections:list[str],analyses:list[dict]
 
 def render_football_tab():
     st.markdown("### ⚽ Fotboll · Svenska Spel")
-    if "selected_date" not in st.session_state:
-        st.session_state["selected_date"]=date.today()
+    init_shared_date()
     model_options=["Standard (Valfri budget)","Jokersystemet 4-6-3 (192 rader)","Reducera Fritt 1/X/2 % (192 rader)","Topptipset Reducerat (16 rader)","Matematiskt system"]+list(R_SYSTEMS)+list(U_SYSTEMS)
     if "fb_budget_stake" not in st.session_state: st.session_state["fb_budget_stake"]=192.0
     if "fb_budget_rows" not in st.session_state: st.session_state["fb_budget_rows"]=192
 
     # Fetch before rendering the controls, but never let an empty response hide the panel.
-    selected_day=st.session_state["selected_date"]
+    selected_day=st.session_state["shared_date"]
     product_name=st.session_state.get("fb_product","Stryktipset")
     product=FOOTBALL_PRODUCTS.get(product_name,"stryktipset")
     draws,error,source=fetch_svenska_spel_draws(product)
@@ -1000,7 +1019,8 @@ def render_football_tab():
 
     top=st.columns([1.0,1.05,1.75,1.65,0.9,0.9,1.2])
     with top[0]:
-        st.date_input("Datum",key="selected_date")
+        prepare_date_widget("fb_date")
+        st.date_input("Datum",key="fb_date",on_change=sync_shared_date_from_widget,args=("fb_date",))
     with top[1]:
         product_name=st.selectbox("Spel",list(FOOTBALL_PRODUCTS),index=list(FOOTBALL_PRODUCTS).index(product_name),key="fb_product")
     # Product may have changed through the widget during this rerun; reload the matching cached data.
@@ -1008,7 +1028,7 @@ def render_football_tab():
     if product != st.session_state.get("_fb_last_product"):
         draws,error,source=fetch_svenska_spel_draws(product)
         available=[d for d in draws if d.get("matches")]
-        selected_day=st.session_state["selected_date"]
+        selected_day=st.session_state["shared_date"]
         day_string=selected_day.isoformat() if isinstance(selected_day,date) else str(selected_day)
         day_draws=[d for d in available if not d.get("draw_date") or d.get("draw_date")==day_string]
         visible_draws=day_draws or [d for d in available if not d.get("draw_date")]
@@ -1274,9 +1294,10 @@ def render_results_tab():
 # ------------------------------ calendar --------------------------------------
 def render_calendar_tab():
     st.markdown("### 🗓️ Tävlingskalender")
-    if "selected_date" not in st.session_state: st.session_state["selected_date"]=date.today()
-    chosen=st.date_input("Datum",key="selected_date")
-    st.session_state["active_day"]=chosen.isoformat()
+    init_shared_date()
+    prepare_date_widget("cal_date")
+    chosen=st.date_input("Datum",key="cal_date",on_change=sync_shared_date_from_widget,args=("cal_date",))
+    st.session_state["active_day"]=st.session_state["shared_date"].isoformat()
     days,errors=atg_calendar_days(chosen.isoformat())
     if errors:st.warning("Kalenderfel: "+" | ".join(errors[:3]))
     rows=[]
