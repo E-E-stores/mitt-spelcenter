@@ -199,7 +199,8 @@ def generate_trav_comment(race, selected_nrs):
 def fetch_atg_games(date_str):
     available = {}
     try:
-        atg_base = "https://www." + "atg.se/services/racinginfo/v1/api
+        atg_base = "https://www." + "atg.se/services/racinginfo/v1/api"
+
 
         r = requests.get(f"{atg_base}/calendar/day/{date_str}", headers=HEADERS, proxies=PROXIES, timeout=12)
         if r.status_code == 200:
