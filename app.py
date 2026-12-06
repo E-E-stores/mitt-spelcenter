@@ -812,6 +812,20 @@ with tabs[1]:
         if st.button("↻ Uppdatera live-data från ATG", key="retry_atg"):
             st.cache_data.clear()
             st.rerun()
+        with st.expander("🔍 Anslutningsstatus (ATG / Svenska Spel / Kambi)", expanded=True):
+            for lbl_u, test_u in [
+                ("ATG Kalender", f"https://atg.se{st.session_state.trav_date}"),
+                ("ATG Produkt V75", "https://atg.se"),
+                ("Svenska Spel Stryktipset", "https://svenskaspel.se"),
+                ("Kambi / ATG Sport", "https://kambicdn.com"),
+            ]:
+                for mode_n, prx in [("Direkt", None), ("Proxy", PROXIES)]:
+                    try:
+                        tr = requests.get(test_u, headers={"User-Agent": "Mozilla/5.0"}, proxies=prx, timeout=5)
+                        st.write(f"**{lbl_u} ({mode_n}):** HTTP `{tr.status_code}` · Typ: `{tr.headers.get('content-type', '')[:35]}`")
+                    except Exception as ex:
+                        st.write(f"**{lbl_u} ({mode_n}):** Fel `{type(ex).__name__}`")
+
     else:
         st.markdown("<span class='live-pill'>🟢 100 % Live-data hämtad från ATG (7-dagarskalender · odds, streck, spår, balans & strykningar)</span>", unsafe_allow_html=True)
         ct1, ct2, ct3 = st.columns([2.0, 1.0, 1.0])
