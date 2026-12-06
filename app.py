@@ -993,11 +993,14 @@ with tabs[2]:
         c1.markdown(f"**{row['nr']}. {row['match']}** {badges}<div class='comment-txt'>💬 {row['comment']}</div>", unsafe_allow_html=True)
         c2.caption(f"Streck: {row['streck_str']}\nOdds: {row['odds_str']}")
 
-        pills_html = "".join(
-            f"<span class='{'sign-active' if s in row['chosen'] else 'sign-inactive'}'>{f'{s} · {row[\"rf\"][s]}%' if spec['mode'] == 'rf' else s}</span>"
-            for s in ["1", "X", "2"]
-        )
+        pills_html = ""
+        for s in ["1", "X", "2"]:
+            cls = "sign-active" if s in row["chosen"] else "sign-inactive"
+            lbl = f"{s} · {row['rf'][s]}%" if spec["mode"] == "rf" else s
+            pills_html += f"<span class='{cls}'>{lbl}</span>"
         c3.markdown(pills_html, unsafe_allow_html=True)
+
+
 
         if spec["mode"] in ("joker", "rf", "topp"):
             utg_disp = f"{row['utg_group']}: {row['utg']}" if row["utg_group"] != "–" else f"Spik: {row['utg']}"
