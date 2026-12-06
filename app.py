@@ -184,7 +184,7 @@ def prime_svenska_session():
 def get_json(url: str, params: dict | None = None, timeout: int = 12):
     try:
         session = http_session()
-        if "api.spela.svenskaspel.se" in url:
+        if "api.spela.svenskaspel.se" in url or "api.www.svenskaspel.se" in url:
             prime_svenska_session()
         r = session.get(url, params=params, timeout=timeout, headers={
             "Accept":"application/json",
@@ -527,8 +527,13 @@ def build_trav_selections(race_analyses: list[list[dict]], budget_rows: int, max
 
 def render_trav_tab():
     st.markdown("### 🐎 Trav · ATG")
-    top=st.columns([1.45,1.0,1.0,1.2,1.0])
+    top=st.columns([1.45,1.0,1.0,1.55,1.0])
     init_shared_date()
+    # Calendar cards can preselect a game/date/form before the Trav tab is opened.
+    pending = st.session_state.get("calendar_pending_trav")
+    if pending:
+        st.session_state["shared_date"] = date.fromisoformat(pending["day"])
+        st.session_state["trav_form"] = pending["product"]
     with top[0]:
         prepare_date_widget("trav_date")
         selected_day=st.date_input("Datum",key="trav_date",on_change=sync_shared_date_from_widget,args=("trav_date",))
@@ -539,7 +544,12 @@ def render_trav_tab():
     if "trav_budget_rows" not in st.session_state: st.session_state["trav_budget_rows"]=int(192/row_price)
     with top[1]: st.number_input("Insats (kr)",min_value=0.0,step=1.0,key="trav_budget_stake",on_change=lambda:st.session_state.update(trav_budget_rows=int(st.session_state.trav_budget_stake/row_price)))
     with top[2]: st.number_input("Antal rader",min_value=0,step=1,key="trav_budget_rows",on_change=lambda:st.session_state.update(trav_budget_stake=round(st.session_state.trav_budget_rows*row_price,2)))
-    with top[3]: build_clicked=st.button("⚙ Bygg system (Omanalysera)",type="primary",key="trav_build",use_container_width=True)
+    with top[3]:
+        build_col, reset_col = st.columns(2)
+        with build_col:
+            build_clicked=st.button("⚙ Bygg system (Omanalysera)",type="primary",key="trav_build",use_container_width=True)
+        with reset_col:
+            reset_clicked=st.button("🔄 Återställ AI-val",key="trav_reset_ai",use_container_width=True)
     with top[4]:
         if st.button("↻ Uppdatera omgångar",key="trav_refresh_draws",use_container_width=True):
             st.cache_data.clear(); st.rerun()
@@ -559,13 +569,21 @@ def render_trav_tab():
     if not relevant:
         st.info("Ingen ATG-omgång kunde identifieras för de kommande fyra dagarna."); return
     labels=[f"{g['day']} · {g['name'] or product} · {g['track']} · {g['start']} · {g['id']}" for g in relevant]
-    selected=st.selectbox("Välj omgång",range(len(relevant)),format_func=lambda i:labels[i],key="trav_game_choice")
-    game=relevant[selected]; payload,error=atg_game_cached(game["id"])
+    pending_id = pending.get("game_id") if pending else None
+    default_game_index = next((i for i,g in enumerate(relevant) if g["id"] == pending_id), 0)
+    # Do not overwrite an existing widget state unless a calendar selection is pending.
+    if pending and "trav_game_choice" in st.session_state:
+        del st.session_state["trav_game_choice"]
+    selected=st.selectbox("Välj omgång",range(len(relevant)),index=default_game_index,format_func=lambda i:labels[i],key="trav_game_choice")
+    game=relevant[selected]
+    if pending and game["id"] == pending_id:
+        st.session_state.pop("calendar_pending_trav", None)
+    payload,error=atg_game_cached(game["id"])
     if error or not payload: st.warning("ATG:s startlista är tillfälligt otillgänglig: "+str(error or "tomt svar")); return
     races=normalize_races(payload, product)
     if not races: st.warning("ATG-svaret innehöll inga identifierbara lopp."); return
     race_analyses=[analyse_horses(r["runners"],r["track"],date.fromisoformat(game["day"])) for r in races]
-    if build_clicked or "trav_built_selections" not in st.session_state or st.session_state.get("trav_built_game")!=game["id"]:
+    if reset_clicked or build_clicked or "trav_built_selections" not in st.session_state or st.session_state.get("trav_built_game")!=game["id"]:
         picks,actual=build_trav_selections(race_analyses,target_rows)
         st.session_state["trav_built_selections"]=picks; st.session_state["trav_built_game"]=game["id"]
     selections=st.session_state.get("trav_built_selections",[])
@@ -1151,8 +1169,12 @@ def render_football_tab():
     with top[2]:
         if visible_draws:
             draw_options=list(range(len(visible_draws)))
-            draw_index=st.selectbox("Omgång",draw_options,format_func=lambda i:visible_draws[i].get("label") or f"{visible_draws[i]['draw_date']} (#{visible_draws[i]['draw_number']})",key=f"fb_draw_select_{product}_{day_string}")
+            pending_draw_no=st.session_state.get("fb_pending_draw_number")
+            pending_index=next((i for i,d in enumerate(visible_draws) if str(d.get("draw_number"))==str(pending_draw_no)),0)
+            draw_index=st.selectbox("Omgång",draw_options,index=pending_index,format_func=lambda i:visible_draws[i].get("label") or f"{visible_draws[i]['draw_date']} (#{visible_draws[i]['draw_number']})",key=f"fb_draw_select_{product}_{day_string}")
             draw=visible_draws[draw_index]
+            if pending_draw_no is not None and str(draw.get("draw_number"))==str(pending_draw_no):
+                st.session_state.pop("fb_pending_draw_number",None)
         else:
             st.selectbox("Omgång",["Ingen omgång hittades"],disabled=True,key=f"fb_draw_empty_{product}_{day_string}")
             draw=None
@@ -1655,17 +1677,52 @@ def render_results_tab():
 
 # ------------------------------ calendar --------------------------------------
 def render_calendar_tab():
-    st.markdown("### 🗓️ Tävlingskalender")
+    st.markdown("### 📅 Tävlingskalender")
     init_shared_date()
     prepare_date_widget("cal_date")
-    chosen=st.date_input("Datum",key="cal_date",on_change=sync_shared_date_from_widget,args=("cal_date",))
-    st.session_state["active_day"]=st.session_state["shared_date"].isoformat()
-    days,errors=atg_calendar_days(chosen.isoformat())
-    if errors:st.warning("Kalenderfel: "+" | ".join(errors[:3]))
-    rows=[]
-    for d,p in days:rows.extend([{**g,"datum":d} for g in calendar_games(p,d)])
-    if rows:st.dataframe(pd.DataFrame(rows)[["datum","name","track","start","id"]],use_container_width=True,hide_index=True)
-    else:st.info("Inga kalenderposter kunde hämtas.")
+    chosen=st.date_input("Översiktsdatum",key="cal_date",on_change=sync_shared_date_from_widget,args=("cal_date",))
+    base_day = st.session_state["shared_date"]
+    st.session_state["active_day"] = base_day.isoformat()
+    day_specs=[("I dag",base_day), ("I morgon",base_day+timedelta(days=1)), ("Övermorgon",base_day+timedelta(days=2))]
+    all_days,errors=atg_calendar_days(base_day.isoformat())
+    day_map={d:payload for d,payload in all_days}
+    if errors:
+        st.warning("Kalenderfel: "+" | ".join(errors[:3]))
+    cols=st.columns(3)
+    for col,(heading,day_value) in zip(cols,day_specs):
+        with col:
+            st.markdown(f'<div class="atg-hdr">{heading} · {day_value.strftime("%d/%m")}</div>',unsafe_allow_html=True)
+            games=calendar_games(day_map.get(day_value.isoformat(),{}),day_value.isoformat())
+            if not games:
+                st.markdown('<div class="atg-card"><span class="muted">Inga tävlingar hittades för dagen.</span></div>',unsafe_allow_html=True)
+            for n,g in enumerate(games):
+                product_match=next((p for p in TRAV_FORMS if p.lower() in (g["name"]+" "+g["id"]).lower()), None)
+                product_match=product_match or clean(g["name"]).upper()
+                title=clean(g.get("name")) or product_match or "ATG-omgång"
+                track=clean(g.get("track")) or "Bana ej angiven"
+                start_time=clean(g.get("start"))
+                st.markdown(f'<div class="atg-card"><div class="atg-card-top">{title}</div><b>{track}</b><br><span class="muted">{start_time} · {g["id"]}</span></div>',unsafe_allow_html=True)
+                if st.button("🔍 Öppna kupong",key=f"cal_open_{day_value.isoformat()}_{g["id"]}",use_container_width=True):
+                    form=product_match if product_match in TRAV_FORMS else "V85"
+                    st.session_state["calendar_pending_trav"]={"day":day_value.isoformat(),"product":form,"game_id":g["id"]}
+                    st.session_state["shared_date"]=day_value
+                    st.session_state["active_day"]=day_value.isoformat()
+                    st.success(f"{title} vald. Öppna Trav-fliken för att visa kupongen.")
+    st.markdown("### ⚽ Aktuella fotbollsomgångar")
+    football_cols=st.columns(3)
+    for col,(name,slug) in zip(football_cols,FOOTBALL_PRODUCTS.items()):
+        with col:
+            draws,error,source=fetch_svenska_spel_draws(slug)
+            candidates=[d for d in draws if d.get("matches")]
+            candidates=sorted(candidates,key=lambda d:(0 if any(t in str(d.get("draw_state","")).casefold() for t in ("open","active","upcoming","öppen","kommande","pågående")) else 1,d.get("draw_date") or "9999"))
+            current=candidates[0] if candidates else None
+            st.markdown(f'<div class="atg-card"><div class="atg-card-top">{name}</div>{(current.get("label") or current.get("draw_date") or "Ingen omgång hittades") if current else "Ingen omgång hittades"}</div>',unsafe_allow_html=True)
+            if st.button("🔍 Öppna i Fotboll",key=f"cal_fb_{slug}",use_container_width=True,disabled=not current):
+                st.session_state["fb_product"]=name
+                st.session_state["fb_pending_draw_number"]=current.get("draw_number")
+                st.success(f"{name} vald. Öppna Fotboll-fliken.")
+            if error and not current:
+                st.caption(f"API: {error}")
 
 # -------------------------------- main ----------------------------------------
 def main():
@@ -1685,7 +1742,7 @@ def main():
         st.caption("Automatisk datahämtning · ATG · Svenska Spel · Kambi · Football-Data · Dixon–Coles")
     tabs = st.tabs([
         "📅 Tävlingskalender",
-        "🐎 Trav | V85 · V75 · V86 · GS75 · V64 · V5 · V4",
+        "🐎 Trav | V85 · V75 · V86 · GS75 · V64 · V65 · V5 · V4 · V3",
         "⚽ Fotboll | Stryktipset · Europatipset · Topptipset",
         "🎯 DD/LD & Enloppsspel (Trav & Sport EV+)",
         "🏒 Daily 5 & Big 9 (Live ATG Sport)",
