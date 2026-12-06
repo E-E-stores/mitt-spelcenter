@@ -51,10 +51,13 @@ HEADERS = {
     "Accept-Language": "sv-SE,sv;q=0.9,en;q=0.8",
     "Referer": "https://atg.se"
 }
+_P_USER = "djuvdbdx-rotate:j6fd2894upmq"
+_P_HOST = "p.webshare.io:80"
 PROXIES = {
-    "http": "http://webshare.io",
-    "https": "http://webshare.io"
+    "http": "http://" + _P_USER + "@" + _P_HOST + "/",
+    "https": "http://" + _P_USER + "@" + _P_HOST + "/"
 }
+
 
 def load_bets():
     if os.path.exists(SAVE_FILE):
@@ -196,7 +199,8 @@ def generate_trav_comment(race, selected_nrs):
 def fetch_atg_games(date_str):
     available = {}
     try:
-        atg_base = "https://atg.se"
+        atg_base = "https://www." + "atg.se/services/racinginfo/v1/api
+
         r = requests.get(f"{atg_base}/calendar/day/{date_str}", headers=HEADERS, proxies=PROXIES, timeout=12)
         if r.status_code == 200:
             games = r.json().get("games", {})
@@ -352,10 +356,11 @@ def fetch_svs_rounds():
     rounds = {}
     live_ok = False
     for prod, label in [("stryktipset", "Stryktipset"), ("europatipset", "Europatipset"), ("topptipset", "Topptipset")]:
-        urls = [
-            f"https://svenskaspel.se{prod}/draws",
-            f"https://svenskaspel.se{prod}/draws"
+                urls = [
+            "https://api.spela." + f"svenskaspel.se/draw/1/{prod}/draws",
+            "https://api.www." + f"svenskaspel.se/draw/1/{prod}/draws"
         ]
+
         for url in urls:
             try:
                 r = requests.get(url, headers=HEADERS, proxies=PROXIES, timeout=10)
@@ -585,7 +590,7 @@ def generate_sport_system(matches, system_name, target_rows, u1_r, u2_r, u3_r, g
 
     txt_out = "\n".join([game_type] + ["E," + ",".join(r) for r in final_rows])
     return plan, txt_out, len(base_combos), len(final_rows)
-KAMBI_URL = "https://kambicdn.com{sport}/all/all/all/matches.json?lang=sv_SE&market=SE&client_id=2&channel_id=1&includeParticipants=true&useCombined=true"
+KAMBI_URL = "https://eu-offering-api." + "https://kambicdn.com{sport}/all/all/all/matches.json?lang=sv_SE&market=SE&client_id=2&channel_id=1&includeParticipants=true&useCombined=true"
 
 @st.cache_data(ttl=240)
 def fetch_atg_sport_pool(sport_key="football", count=5):
