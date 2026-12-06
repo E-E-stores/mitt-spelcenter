@@ -70,17 +70,24 @@ _P_USER = "djuvdbdx-rotate:j6fd2894upmq"
 _P_HOST = "p.webshare.io:80"
 PROXIES = {"http": f"http://{_P_USER}@{_P_HOST}/", "https": f"http://{_P_USER}@{_P_HOST}/"}
 
-_HTTP_SESSION = requests.Session()
+_try:
+    from curl_cffi import requests as cffi_requests
+    _HTTP_SESSION = cffi_requests.Session(impersonate="chrome")
+    _USE_CFFI = True
+except Exception:
+    _HTTP_SESSION = requests.Session()
+    _USE_CFFI = False
 
-def smart_get(url, referer=None, timeout=5, expect_json=True):
-    timeout = min(timeout, 5)
+def smart_get(url, referer=None, timeout=6, expect_json=True):
+    timeout = min(timeout, 6)
     hdrs = {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
         "Accept": "application/json, text/plain, */*",
         "Accept-Language": "sv-SE,sv;q=0.9,en;q=0.8",
         "Origin": "https://atg.se" if "atg.se" in url else "https://svenskaspel.se",
         "Referer": referer or ("https://atg.se" if "atg.se" in url else "https://svenskaspel.se"),
     }
+    if not _USE_CFFI:
+        hdrs["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
     for prx in (None, PROXIES):
         try:
             r = _HTTP_SESSION.get(url, headers=hdrs, proxies=prx, timeout=timeout)
