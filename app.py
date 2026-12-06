@@ -775,7 +775,9 @@ def fetch_kambi_live_pool(sport_key="football", count=5):
         parsed.sort(key=lambda x: x["hot"], reverse=True)
         return parsed[:count] if len(parsed) >= count else []
     except Exception:
-        return []def parse_atg_game_json(gjson, fallback_date=None):
+        return []
+        
+        def parse_atg_game_json(gjson, fallback_date=None):
     if not isinstance(gjson, dict) or not gjson.get("races"):
         return None
     raw_races = gjson["races"]
