@@ -70,15 +70,20 @@ _P_USER = "djuvdbdx-rotate:j6fd2894upmq"
 _P_HOST = "p.webshare.io:80"
 PROXIES = {"http": f"http://{_P_USER}@{_P_HOST}/", "https": f"http://{_P_USER}@{_P_HOST}/"}
 
-def smart_get(url, referer=None, timeout=4, expect_json=True):
-    timeout = min(timeout, 4)
-    hdrs = dict(HEADERS)
-    if referer:
-        hdrs["Referer"] = referer
-    for prx in (PROXIES, None):
-        try:
-            r = requests.get(url, headers=hdrs, proxies=prx, timeout=timeout)
+_HTTP_SESSION = requests.Session()
 
+def smart_get(url, referer=None, timeout=5, expect_json=True):
+    timeout = min(timeout, 5)
+    hdrs = {
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "Accept": "application/json, text/plain, */*",
+        "Accept-Language": "sv-SE,sv;q=0.9,en;q=0.8",
+        "Origin": "https://atg.se" if "atg.se" in url else "https://svenskaspel.se",
+        "Referer": referer or ("https://atg.se" if "atg.se" in url else "https://svenskaspel.se"),
+    }
+    for prx in (None, PROXIES):
+        try:
+            r = _HTTP_SESSION.get(url, headers=hdrs, proxies=prx, timeout=timeout)
             if r.status_code == 200:
                 if expect_json and not url.endswith(".csv"):
                     data = r.json()
@@ -88,6 +93,7 @@ def smart_get(url, referer=None, timeout=4, expect_json=True):
         except Exception:
             pass
     return None
+
 
 
 
