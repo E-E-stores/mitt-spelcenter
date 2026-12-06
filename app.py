@@ -7,40 +7,43 @@ import os
 import re
 import math
 import requests
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
-st.set_page_config(
-    page_title="Spel-AI Pro | Helautomatisk 1-klickskupong",
-    page_icon="🏆",
-    layout="wide",
-    initial_sidebar_state="collapsed"
-)
+st.set_page_config(page_title="Spel-AI Pro 4.0 | Analys, kupong och historik", page_icon="🏆", layout="wide", initial_sidebar_state="collapsed")
 
 st.markdown("""
 <style>
-    .stApp { background-color: #f7f6f2; color: #0f172a; }
-    .stTabs [data-baseweb="tab-list"] { gap: 6px; background-color: #efede6; padding: 6px; border-radius: 10px; }
-    .stTabs [data-baseweb="tab"] { background-color: #ffffff; color: #0f172a; border-radius: 8px; padding: 8px 14px; font-weight: 600; border: 1px solid #cbd5e1; }
-    .stTabs [aria-selected="true"] { background-color: #166534 !important; color: #ffffff !important; border-color: #166534 !important; }
-    .card { background-color: #ffffff; padding: 14px 18px; border-radius: 12px; border: 1px solid #e2e8f0; box-shadow: 0 2px 6px rgba(15, 23, 42, 0.04); margin-bottom: 10px; }
-    .side-card { background-color: #ffffff; padding: 12px 14px; border-radius: 10px; border: 1px solid #cbd5e1; margin-bottom: 10px; }
-    .sign-active { display: inline-block; background-color: #166534; color: #ffffff; font-weight: 700; padding: 5px 10px; border-radius: 6px; margin-right: 4px; min-width: 66px; text-align: center; font-size: 0.86rem; }
-    .sign-inactive { display: inline-block; background-color: #f1f5f9; color: #64748b; font-weight: 500; padding: 5px 10px; border-radius: 6px; margin-right: 4px; min-width: 66px; text-align: center; border: 1px solid #e2e8f0; font-size: 0.86rem; }
-    .utg-box { display: inline-block; background-color: #dcfce7; color: #14532d; border: 1.5px solid #16a34a; font-weight: 800; padding: 4px 9px; border-radius: 6px; text-align: center; min-width: 105px; font-size: 0.82rem; }
-    .badge-red { background-color: #fef2f2; color: #b91c1c; border: 1px solid #fecaca; padding: 2px 8px; border-radius: 5px; font-size: 0.76rem; font-weight: 700; margin-left: 5px; }
-    .badge-yellow { background-color: #fefce8; color: #a16207; border: 1px solid #fde047; padding: 2px 8px; border-radius: 5px; font-size: 0.76rem; font-weight: 700; margin-left: 5px; }
-    .badge-green { background-color: #dcfce7; color: #166534; border: 1px solid #86efac; padding: 2px 8px; border-radius: 5px; font-size: 0.76rem; font-weight: 700; margin-left: 5px; }
-    .badge-blue { background-color: #e0f2fe; color: #0369a1; border: 1px solid #bae6fd; padding: 2px 8px; border-radius: 5px; font-size: 0.76rem; font-weight: 700; margin-left: 5px; }
-    .live-pill { background-color: #dcfce7; color: #166534; border: 1px solid #86efac; padding: 3px 10px; border-radius: 6px; font-size: 0.8rem; font-weight: 700; display: inline-block; margin-bottom: 8px; }
-    .fallback-pill { background-color: #fef9c3; color: #854d0e; border: 1px solid #fde047; padding: 3px 10px; border-radius: 6px; font-size: 0.8rem; font-weight: 700; display: inline-block; margin-bottom: 8px; }
-    .rank-a { background-color: #166534; color: #ffffff; padding: 2px 7px; border-radius: 4px; font-weight: 700; font-size: 0.78rem; margin-right: 3px; }
-    .rank-b { background-color: #0284c7; color: #ffffff; padding: 2px 7px; border-radius: 4px; font-weight: 700; font-size: 0.78rem; margin-right: 3px; }
-    .rank-c { background-color: #64748b; color: #ffffff; padding: 2px 7px; border-radius: 4px; font-weight: 700; font-size: 0.78rem; margin-right: 3px; }
-    .pt-3 { background-color: #dcfce7; color: #166534; border: 1px solid #86efac; padding: 2px 6px; border-radius: 4px; font-weight: 700; font-size: 0.76rem; margin-right: 3px; }
-    .pt-2 { background-color: #e0f2fe; color: #075985; border: 1px solid #7dd3fc; padding: 2px 6px; border-radius: 4px; font-weight: 700; font-size: 0.76rem; margin-right: 3px; }
-    .pt-1 { background-color: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; padding: 2px 6px; border-radius: 4px; font-weight: 700; font-size: 0.76rem; margin-right: 3px; }
-    .comment-txt { color: #334155; font-size: 0.85rem; margin-top: 6px; font-style: italic; }
-    div.stButton > button[kind="primary"] { background-color: #166534 !important; color: #ffffff !important; border: none !important; font-weight: 700 !important; }
+    .stApp { background-color: #F1F5F9; color: #0F172A; }
+    .stTabs [data-baseweb="tab-list"] { gap: 6px; background-color: #0F172A; padding: 6px; border-radius: 10px; }
+    .stTabs [data-baseweb="tab"] { background-color: #1E293B; color: #E2E8F0; border-radius: 7px; padding: 8px 14px; font-weight: 600; border: none; }
+    .stTabs [aria-selected="true"] { background-color: #10B981 !important; color: #0F172A !important; font-weight: 800 !important; }
+    .atg-hdr { background-color: #005596; color: #ffffff; padding: 8px 12px; border-radius: 8px; font-weight: 700; display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; }
+    .atg-card { background-color: #ffffff; border: 1px solid #D7E0EA; border-radius: 8px; margin-bottom: 8px; overflow: hidden; }
+    .atg-card-top { background-color: #17365D; color: #ffffff; padding: 6px 12px; font-weight: 700; font-size: 0.92rem; display: flex; justify-content: space-between; align-items: center; }
+    .tag-spik { background-color: #15803D; color: #fff; padding: 2px 8px; border-radius: 4px; font-size: 0.78rem; font-weight: 800; }
+    .tag-las { background-color: #2563EB; color: #fff; padding: 2px 8px; border-radius: 4px; font-size: 0.78rem; font-weight: 800; }
+    .tag-gard { background-color: #C2410C; color: #fff; padding: 2px 8px; border-radius: 4px; font-size: 0.78rem; font-weight: 800; }
+    .receipt-box { background-color: #ffffff; border: 1px solid #CBD5E1; border-radius: 8px; overflow: hidden; margin-bottom: 10px; }
+    .receipt-hdr { background-color: #17365D; color: #ffffff; padding: 10px 14px; font-weight: 800; font-size: 0.95rem; }
+    .kpi-card { background-color: #F8FAFC; border: 1px solid #CBD5E1; border-radius: 6px; padding: 8px 10px; text-align: left; }
+    .kpi-lbl { color: #64748B; font-size: 0.72rem; font-weight: 700; text-transform: uppercase; }
+    .kpi-val { color: #0F172A; font-size: 1.25rem; font-weight: 800; }
+    .svs-hdr { background-color: #17365D; color: #ffffff; padding: 8px 10px; border-radius: 6px; font-weight: 700; font-size: 0.85rem; margin-bottom: 4px; }
+    .svs-row-even { background-color: #F3F6FA; border: 1px solid #DBE3EC; border-radius: 6px; padding: 7px 10px; margin-bottom: 4px; }
+    .svs-row-odd { background-color: #FFFFFF; border: 1px solid #DBE3EC; border-radius: 6px; padding: 7px 10px; margin-bottom: 4px; }
+    .sign-on { display: inline-block; background-color: #16A34A; color: #fff; font-weight: 800; padding: 4px 10px; border-radius: 5px; margin-right: 3px; min-width: 44px; text-align: center; font-size: 0.85rem; }
+    .sign-u { display: inline-block; background-color: #FDE68A; color: #78350F; border: 1px solid #F59E0B; font-weight: 800; padding: 4px 8px; border-radius: 5px; margin-right: 3px; min-width: 48px; text-align: center; font-size: 0.82rem; }
+    .sign-ev { display: inline-block; background-color: #D1FAE5; color: #065F46; border: 1px solid #10B981; font-weight: 700; padding: 4px 8px; border-radius: 5px; margin-right: 3px; min-width: 48px; text-align: center; font-size: 0.8rem; }
+    .sign-off { display: inline-block; background-color: #FFFFFF; color: #17365D; border: 1px solid #CBD5E1; font-weight: 600; padding: 4px 10px; border-radius: 5px; margin-right: 3px; min-width: 44px; text-align: center; font-size: 0.85rem; }
+    .badge-red { background-color: #FEF2F2; color: #B91C1C; border: 1px solid #FECACA; padding: 2px 7px; border-radius: 4px; font-size: 0.74rem; font-weight: 700; margin-left: 4px; }
+    .badge-yellow { background-color: #FEFCE8; color: #A16207; border: 1px solid #FDE047; padding: 2px 7px; border-radius: 4px; font-size: 0.74rem; font-weight: 700; margin-left: 4px; }
+    .badge-green { background-color: #DCFCE7; color: #166534; border: 1px solid #86EFAC; padding: 2px 7px; border-radius: 4px; font-size: 0.74rem; font-weight: 700; margin-left: 4px; }
+    .live-pill { background-color: #DCFCE7; color: #166534; border: 1px solid #86EFAC; padding: 3px 10px; border-radius: 6px; font-size: 0.8rem; font-weight: 700; display: inline-block; margin-bottom: 6px; }
+    .fallback-pill { background-color: #FEF9C3; color: #854D0E; border: 1px solid #FDE047; padding: 3px 10px; border-radius: 6px; font-size: 0.8rem; font-weight: 700; display: inline-block; margin-bottom: 6px; }
+    .comment-txt { color: #334155; font-size: 0.82rem; margin-top: 4px; font-style: italic; }
+    div.stButton > button[kind="primary"] { background-color: #16A34A !important; color: #ffffff !important; border: none !important; font-weight: 700 !important; border-radius: 999px !important; }
+    div.stButton > button[kind="secondary"] { background-color: #ffffff !important; color: #005596 !important; border: 1.5px solid #B7C9D9 !important; font-weight: 700 !important; border-radius: 999px !important; }
 </style>
 """, unsafe_allow_html=True)
 
@@ -49,7 +52,7 @@ HEADERS = {
     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
     "Accept": "application/json, text/plain, */*",
     "Accept-Language": "sv-SE,sv;q=0.9,en;q=0.8",
-    "Referer": "https://atg.se"
+    "Referer": "https://www." + "atg.se/"
 }
 _P_USER = "djuvdbdx-rotate:j6fd2894upmq"
 _P_HOST = "p.webshare.io:80"
@@ -57,7 +60,6 @@ PROXIES = {
     "http": "http://" + _P_USER + "@" + _P_HOST + "/",
     "https": "http://" + _P_USER + "@" + _P_HOST + "/"
 }
-
 
 def load_bets():
     if os.path.exists(SAVE_FILE):
@@ -75,34 +77,30 @@ def save_bets(bets_list):
     except Exception:
         pass
 
-if "submitted_bets" not in st.session_state:
-    st.session_state.submitted_bets = load_bets()
-if "trav_date" not in st.session_state:
-    st.session_state.trav_date = datetime.now().strftime("%Y-%m-%d")
-if "trav_selected" not in st.session_state:
-    st.session_state.trav_selected = {}
-if "trav_scratched" not in st.session_state:
-    st.session_state.trav_scratched = {}
+for k, v in [("submitted_bets", load_bets()), ("trav_date", datetime.now().strftime("%Y-%m-%d")), ("trav_selected", {}), ("trav_scratched", {}), ("trav_locked", {})]:
+    if k not in st.session_state:
+        st.session_state[k] = v
 
 def balanced_3factor_score(prob_odds, prob_form, prob_streck):
-    """45 % skarpa odds + 30 % form/förutsättningar + 25 % spelvärde (EV+)."""
-    p_o = max(0.005, float(prob_odds))
-    p_f = max(0.005, float(prob_form))
-    p_s = max(0.005, float(prob_streck))
-    ev_component = max(0.005, min(0.95, p_o + (p_o - p_s) * 0.85))
-    return max(0.005, 0.45 * p_o + 0.30 * p_f + 0.25 * ev_component)
+    p_o, p_f, p_s = max(0.005, float(prob_odds)), max(0.005, float(prob_form)), max(0.005, float(prob_streck))
+    ev_comp = max(0.005, min(0.95, p_o + (p_o - p_s) * 0.85))
+    return max(0.005, 0.45 * p_o + 0.30 * p_f + 0.25 * ev_comp)
 TRAV_RADPRISER = {
     "V85": 0.60, "V75": 0.60, "V86": 0.25, "V64": 1.00,
     "V65": 1.00, "GS75": 1.00, "V5": 1.00, "V4": 2.00, "V3": 10.00
 }
 OPEN_STRETCH_BANOR = {"åby", "aby", "axevalla"}
 
+def benter_log_blend(p_form, p_mkt, alpha=0.55, beta=0.45):
+    eps = 1e-9
+    pa = np.clip(np.asarray(p_form, dtype=float) / max(float(np.sum(p_form)), eps), eps, 1.0)
+    pm = np.clip(np.asarray(p_mkt, dtype=float) / max(float(np.sum(p_mkt)), eps), eps, 1.0)
+    logits = (alpha * np.log(pa) + beta * np.log(pm)) / (alpha + beta)
+    logits -= np.max(logits)
+    probs = np.exp(logits)
+    return probs / np.sum(probs)
+
 def trav_form_och_forutsattningar(hast, lopp):
-    """
-    Behåller datorfilens exakta poänglogik för startspår, distans, auto vs volt,
-    skor/vagn och senaste 5 starterna, samt lägger till Open Stretch-bonus
-    (Åby, Axevalla) och skärpt spetsgaranti på 1640m Auto.
-    """
     score = 0.0
     tags = []
     bana = str(lopp.get("track", "")).strip().lower()
@@ -112,25 +110,25 @@ def trav_form_och_forutsattningar(hast, lopp):
     distance = int(lopp.get("distance", 2140))
 
     if auto:
-        base_spur = {4: 0.015, 5: 0.025, 6: 0.020}.get(spur, 0.0)
+        base_spur = {4: 0.016, 5: 0.026, 6: 0.020}.get(spur, 0.0)
         if spur == 9:
-            base_spur -= 0.025
+            base_spur -= 0.024
         if distance <= 1640 and spur >= 10:
-            base_spur -= 0.030
+            base_spur -= 0.032
         if distance <= 1640 and spur == 1 and has_open_stretch:
             if hast.get("win_pct", 0) < 22.0:
-                base_spur -= 0.018
+                base_spur -= 0.020
                 tags.append("Sårbar spets Åby/Axevalla")
             else:
-                base_spur += 0.015
+                base_spur += 0.016
                 tags.append("Spetsgaranti + Open Stretch")
     else:
-        base_spur = {1: 0.015, 3: 0.015, 6: 0.012, 7: 0.012}.get(spur, 0.0)
+        base_spur = {1: 0.016, 3: 0.016, 6: 0.012, 7: 0.012}.get(spur, 0.0)
         if spur in (2, 4, 5):
             base_spur -= 0.014
 
     if has_open_stretch and distance >= 2140 and spur in (1, 8, 9, 10, 14, 15):
-        base_spur += 0.022
+        base_spur += 0.024
         tags.append("Open Stretch-gynnad")
 
     score += base_spur
@@ -142,7 +140,7 @@ def trav_form_och_forutsattningar(hast, lopp):
         score += 0.022
         tags.append("Hög klass")
     if win_pct >= 25.0:
-        score += 0.025
+        score += 0.026
         tags.append("Stark segerprofil")
     elif win_pct < 8.0 and hast.get("starts", 0) >= 8:
         score -= 0.020
@@ -171,16 +169,14 @@ def trav_form_och_forutsattningar(hast, lopp):
         score += 0.014
         tags.append("Jänkarvagn")
 
-    mult = max(0.82, min(1.22, 1.0 + score))
-    return mult, tags
+    return max(0.82, min(1.24, 1.0 + score)), tags
 
 def is_safe_trav_spike(horse, race_dist_txt=""):
-    """Trygg spikregel: minst 33 % verklig vinstchans på ATG-oddset + EV >= -1 % och ej sårbart spår."""
     odds_p = float(horse.get("odds_prob", 0))
     ev = float(horse.get("ev", -99))
     spar = int(horse.get("spar", 99))
     vulnerable = ("1640m" in race_dist_txt and spar >= 10) or ("Sårbar spets" in " ".join(horse.get("tags", [])))
-    return (odds_p >= 33.0) and (ev >= -1.0) and (not vulnerable)
+    return (odds_p >= 33.0) and (ev >= -2.0) and (not vulnerable)
 
 def generate_trav_comment(race, selected_nrs):
     horses = [h for h in race["horses"] if not h["scratched"]]
@@ -198,19 +194,28 @@ def generate_trav_comment(race, selected_nrs):
 @st.cache_data(ttl=240)
 def fetch_atg_games(date_str):
     available = {}
+    veckodagar = ["Mån", "Tis", "Ons", "Tor", "Fre", "Lör", "Sön"]
+    try:
+        base_dt = datetime.strptime(date_str[:10], "%Y-%m-%d")
+    except Exception:
+        base_dt = datetime.now()
+
     try:
         atg_base = "https://www." + "atg.se/services/racinginfo/v1/api"
-
-
-        r = requests.get(f"{atg_base}/calendar/day/{date_str}", headers=HEADERS, proxies=PROXIES, timeout=12)
-        if r.status_code == 200:
+        for day_offset in range(7):
+            cur_dt = base_dt + timedelta(days=day_offset)
+            cur_str = cur_dt.strftime("%Y-%m-%d")
+            dag_lbl = veckodagar[cur_dt.weekday()]
+            r = requests.get(f"{atg_base}/calendar/day/{cur_str}", headers=HEADERS, proxies=PROXIES, timeout=10)
+            if r.status_code != 200:
+                continue
             games = r.json().get("games", {})
-            for gtype in ["V85", "V75", "V86", "V64", "V65", "GS75", "V5", "V4", "V3"]:
+            for gtype in ["V85", "V75", "V86", "GS75", "V64", "V65", "V5", "V4", "V3"]:
                 for g in games.get(gtype, []):
                     gid = g.get("id")
                     if not gid:
                         continue
-                    gr = requests.get(f"{atg_base}/games/{gid}", headers=HEADERS, proxies=PROXIES, timeout=12)
+                    gr = requests.get(f"{atg_base}/games/{gid}", headers=HEADERS, proxies=PROXIES, timeout=10)
                     if gr.status_code != 200:
                         continue
                     gjson = gr.json()
@@ -220,7 +225,7 @@ def fetch_atg_games(date_str):
                         distance = int(race.get("distance") or 2140)
                         start_method = "Auto" if race.get("startMethod") == "auto" else "Volt"
                         lopp_info = {"track": track_name, "distance": distance, "auto": (start_method == "Auto")}
-                        r_month = int(date_str[5:7]) if len(date_str) >= 7 else datetime.now().month
+                        r_month = cur_dt.month
                         country = str((race.get("track") or {}).get("countryCode") or "SE").upper()
                         barfota_forbud = (country in ("SE", "SWE") and r_month in (12, 1, 2))
 
@@ -230,7 +235,8 @@ def fetch_atg_games(date_str):
                             spar = int(s.get("postPosition", nr))
                             hname = s.get("horse", {}).get("name", f"Häst {nr}")
                             kusk = " ".join(str(s.get("driver", {}).get(k, "")) for k in ("firstName", "lastName")).strip()
-                            if bool(s.get("scratched", False)):
+                            is_scr = bool(s.get("scratched", False))
+                            if is_scr:
                                 scratched_nrs.append(nr)
                             pools = s.get("pools", {})
                             g_pool = pools.get(gtype, {}) or next(iter(pools.values()), {})
@@ -238,18 +244,16 @@ def fetch_atg_games(date_str):
                             v_odds = (pools.get("vinnare", {}).get("odds", 0) or pools.get("WIN", {}).get("odds", 0) or 0) / 100.0
                             if v_odds <= 1.0:
                                 v_odds = max(1.15, round(82.0 / streck_pct, 2))
-                            odds_prob = min(0.88, max(0.01, (1.0 / v_odds) * 0.82))
+                            raw_inv_odds = (1.0 / v_odds) if not is_scr else 0.0
 
                             h_stats = s.get("horse", {}).get("statistics", {}).get("life", {})
                             starts_cnt = int(h_stats.get("starts", 0) or 0)
                             wins_cnt = int((h_stats.get("placings") or {}).get("first", 0) or 0)
                             win_pct = (wins_cnt / starts_cnt * 100.0) if starts_cnt > 0 else 10.0
                             intjanat = ((h_stats.get("earnings", 0) or 0) / 100.0 / starts_cnt) if starts_cnt > 0 else 0.0
-
                             d_years = s.get("driver", {}).get("statistics", {}).get("years", {})
                             latest_y = sorted(d_years.keys())[-1] if d_years else None
                             kusk_pct = float(d_years[latest_y].get("winPercentage", 1000)) / 100.0 if latest_y else 10.0
-
                             shoes = s.get("horse", {}).get("shoes", {})
                             barfota = 0 if barfota_forbud else ((0 if (shoes.get("front") or {}).get("hasShoe", True) else 1) + (0 if (shoes.get("back") or {}).get("hasShoe", True) else 1))
                             sulky = (s.get("horse", {}).get("sulky") or {}).get("type", {}).get("text", "")
@@ -260,35 +264,42 @@ def fetch_atg_games(date_str):
                                 "sulky": sulky, "recent_starts": s.get("horse", {}).get("results", [])
                             }, lopp_info)
 
-                            form_prob = min(0.90, max(0.01, odds_prob * mult))
-                            score_3f = balanced_3factor_score(odds_prob, form_prob, streck_pct / 100.0)
-                            raw_horses.append({
-                                "nr": nr, "spar": spar, "namn": hname, "kusk": kusk,
-                                "streck": round(streck_pct, 1), "odds_prob": round(odds_prob * 100, 1),
-                                "score_3f": score_3f, "odds": round(v_odds, 2), "tags": tags,
-                                "scratched": bool(s.get("scratched", False))
-                            })
+                            raw_horses.append({"nr": nr, "spar": spar, "namn": hname, "kusk": kusk, "streck": round(streck_pct, 1), "raw_inv": raw_inv_odds, "mult": mult, "odds": round(v_odds, 2), "tags": tags, "scratched": is_scr})
 
-                        active_sum = sum(h["score_3f"] for h in raw_horses if not h["scratched"]) or 1.0
+                        inv_sum = sum(h["raw_inv"] for h in raw_horses) or 1.0
+                        active_idx = [i for i, h in enumerate(raw_horses) if not h["scratched"]]
+                        if active_idx:
+                            p_mkt = np.array([raw_horses[i]["raw_inv"] / inv_sum for i in active_idx])
+                            p_frm = np.array([p_mkt[j] * raw_horses[i]["mult"] for j, i in enumerate(active_idx)])
+                            p_blended = benter_log_blend(p_frm, p_mkt)
+                            for j, i in enumerate(active_idx):
+                                h = raw_horses[i]
+                                op = float(p_mkt[j])
+                                s3f = balanced_3factor_score(op, float(p_blended[j]), h["streck"] / 100.0)
+                                h["odds_prob"] = round(op * 100.0, 1)
+                                h["score_3f"] = s3f
                         for h in raw_horses:
-                            h["ai_pct"] = round((h["score_3f"] / active_sum) * 100.0, 1) if not h["scratched"] else 0.0
-                            h["ev"] = round(h["odds_prob"] - h["streck"], 1)
+                            if h["scratched"]:
+                                h["odds_prob"], h["score_3f"], h["ai_pct"], h["ev"] = 0.0, 0.0, 0.0, 0.0
+                        s3f_sum = sum(h["score_3f"] for h in raw_horses) or 1.0
+                        for h in raw_horses:
+                            if not h["scratched"]:
+                                h["ai_pct"] = round((h["score_3f"] / s3f_sum) * 100.0, 1)
+                                h["ev"] = round(h["odds_prob"] - h["streck"], 1)
 
                         raw_horses.sort(key=lambda x: (not x["scratched"], x["ai_pct"]), reverse=True)
                         for rank_i, h in enumerate(raw_horses):
                             h["rank"] = "STR" if h["scratched"] else ("A" if rank_i < 2 else ("B" if rank_i < 4 else "C"))
                             h["pts"] = 1 if h["scratched"] else (3 if rank_i < 2 else (2 if rank_i < 4 else 1))
-
                         if raw_horses:
                             races.append({"avd": idx, "track": track_name, "dist": f"{track_name} · {distance}m {start_method}", "horses": raw_horses, "scratched": scratched_nrs})
                     if races:
-                        available[f"{gtype} · {races[0]['track']} ({gid})"] = {"type": gtype, "races": races}
-            if available:
-                return available, True
+                        available[f"{gtype} · {dag_lbl} {cur_str} · {races[0]['track']} ({gid})"] = {"type": gtype, "races": races}
+        if available:
+            return available, True
     except Exception:
         pass
     return get_trav_fallback(date_str), False
-
 def get_trav_fallback(date_str):
     def mk(avd, track, dist_txt, h_tuples):
         horses = []
@@ -317,6 +328,7 @@ def get_trav_fallback(date_str):
         f"V4 · Åby ({date_str} · Omgångsmall)": {"type": "V4", "races": fb[:4]},
         f"V3 · Åby ({date_str} · Omgångsmall)": {"type": "V3", "races": fb[:3]},
     }
+
 SPORT_SYSTEM_SPECS = {
     "Jokersystemet (3 × [1 Hel + 2 Halv], Min 2 – Max 2)": {"target": 192, "hel": 4, "halv": 6, "mode": "joker"},
     "Reducera Fritt (192 rader · Ombud / Tillsammans)": {"target": 192, "hel": 4, "halv": 6, "mode": "rf"},
@@ -351,7 +363,6 @@ def exact_percentages(weights_dict, active_signs):
     for i in range(remainder):
         floored[order[i % len(order)]] += 1
     return floored
-
 @st.cache_data(ttl=240)
 def fetch_svs_rounds():
     rounds = {}
@@ -361,7 +372,6 @@ def fetch_svs_rounds():
             "https://api.spela." + f"svenskaspel.se/draw/1/{prod}/draws",
             "https://api.www." + f"svenskaspel.se/draw/1/{prod}/draws"
         ]
-
         for url in urls:
             try:
                 r = requests.get(url, headers=HEADERS, proxies=PROXIES, timeout=10)
@@ -401,6 +411,7 @@ def fetch_svs_rounds():
     if not rounds:
         return get_svs_fallback(), False
     return rounds, live_ok
+
 def get_svs_fallback():
     return {
         "Stryktipset · Lördag (17 Mkr Jackpot · Omgångsmall)": {
@@ -455,14 +466,14 @@ def get_svs_fallback():
     }
 def generate_sport_system(matches, system_name, target_rows, u1_r, u2_r, u3_r, game_type):
     spec = SPORT_SYSTEM_SPECS[system_name]
+    n_m = len(matches)
     mode = spec["mode"]
+
     if mode in ("joker", "rf") and n_m >= 13 and (spec["target"] == 192 or (target_rows is not None and target_rows >= 192)):
         n_hel, n_halv = 4, 6
     else:
         n_hel = min(spec["hel"], n_m)
         n_halv = min(spec["halv"], n_m - n_hel)
-
-    mode = spec["mode"]
 
     analyses = []
     for m in matches:
@@ -497,6 +508,7 @@ def generate_sport_system(matches, system_name, target_rows, u1_r, u2_r, u3_r, g
     rem = [i for i in ranked if i not in spik_idx]
     halv_idx = set(rem[:n_halv])
     hel_idx = set(rem[n_halv:])
+
     hel_sorted = sorted(list(hel_idx))
     halv_sorted = sorted(list(halv_idx))
     utg_grp_map = {}
@@ -508,6 +520,7 @@ def generate_sport_system(matches, system_name, target_rows, u1_r, u2_r, u3_r, g
     for extra_hel in hel_sorted[3:]:
         utg_grp_map[extra_hel] = "Fri hel"
 
+    plan, sign_sets = [], []
     grp_fav_count = {"Utgång 1": 0, "Utgång 2": 0, "Utgång 3": 0}
 
     for i, item in enumerate(analyses):
@@ -563,11 +576,11 @@ def generate_sport_system(matches, system_name, target_rows, u1_r, u2_r, u3_r, g
         plan.append({
             "nr": m["nr"], "match": m["match"], "streck_str": f"{m['s1']}-{m['sx']}-{m['s2']}%",
             "odds_str": f"{m['o1']}-{m['ox']}-{m['o2']}%", "chosen": chosen, "utg_group": grp,
-            "utg": "".join(utg_list), "utg_list": utg_list, "rf": rf_pct,
+            "utg": "".join(utg_list), "utg_list": utg_list, "rf": rf_pct, "ev_map": ev,
             "best_ev": f"{best_ev_s} ({ev[best_ev_s]:+d}%)", "best_ev_val": ev[best_ev_s],
-            "worst_ev_val": min(ev.values()), "min_odds": round(100.0 / max(1, max(op.values())), 2),
-            "val_ratio": item["val_ratio"], "is_fall": item["is_fall"], "is_warn": item["is_warn"],
-            "has_ev_plus": item["has_ev_plus"], "top_s": item["top_s"], "top_ev": ev[item["top_s"]], "comment": comment
+            "min_odds": round(100.0 / max(1, max(op.values())), 2), "val_ratio": item["val_ratio"],
+            "is_fall": item["is_fall"], "is_warn": item["is_warn"], "has_ev_plus": item["has_ev_plus"],
+            "top_s": item["top_s"], "top_ev": ev[item["top_s"]], "comment": comment
         })
         sign_sets.append(chosen)
 
@@ -596,128 +609,111 @@ def generate_sport_system(matches, system_name, target_rows, u1_r, u2_r, u3_r, g
 
     txt_out = "\n".join([game_type] + ["E," + ",".join(r) for r in final_rows])
     return plan, txt_out, len(base_combos), len(final_rows)
-KAMBI_URL = "https://eu-offering-api." + "https://kambicdn.com{sport}/all/all/all/matches.json?lang=sv_SE&market=SE&client_id=2&channel_id=1&includeParticipants=true&useCombined=true"
+KAMBI_URL = "https://eu-offering-api." + "https://kambicdn.com{sport}/all/all/all/matches.json?lang=sv_SE&market=SE&client_id=2&channel_id=1&includeParticipants=true&useCombined=true&useCombinedLive=true"
 
 @st.cache_data(ttl=240)
-def fetch_atg_sport_pool(sport_key="football", count=5):
+def fetch_kambi_live_pool(sport_key="football", count=5):
     sport_path = "ice_hockey" if sport_key == "hockey" else "football"
     try:
         r = requests.get(KAMBI_URL.format(sport=sport_path), headers=HEADERS, proxies=PROXIES, timeout=10)
-        if r.status_code == 200:
-            events = r.json().get("events", [])
-            parsed = []
-            for item in events:
-                ev = item.get("event", {})
-                comp = str(ev.get("group") or ev.get("englishName") or "")
-                if any(x in comp.lower() for x in ("esport", "virtual", "2x4", "2x6")):
-                    continue
-                home, away = ev.get("homeName") or "", ev.get("awayName") or ""
-                if not home or not away:
-                    continue
-                offers = item.get("betOffers", [])
-                o1 = ox = o2 = None
-                ov = un = 1.90
-                target_line = 5.5 if sport_key == "hockey" else 2.5
-                for off in offers:
-                    outcomes = off.get("outcomes", [])
-                    crit = off.get("criterion", {})
-                    if len(outcomes) == 3 and not o1:
+        if r.status_code != 200:
+            return []
+        events = r.json().get("events", [])
+        parsed = []
+        top_tags = ("premierleague", "laliga", "seriea", "bundesliga", "championsleague", "shl", "nhl", "allsvenskan")
+        for item in events:
+            ev = item.get("event", {})
+            comp = str(ev.get("group") or ev.get("englishName") or "")
+            comp_norm = re.sub(r"[^a-z0-9]", "", comp.lower())
+            if any(x in comp_norm for x in ("esport", "virtual", "2x4min", "2x6min")):
+                continue
+            home, away = ev.get("homeName") or "", ev.get("awayName") or ""
+            if not home or not away:
+                continue
+            offers = item.get("betOffers", [])
+            o1 = ox = o2 = None
+            ov = un = 1.90
+            target_line = 5.5 if sport_key == "hockey" else 2.5
+            for off in offers:
+                outcomes = off.get("outcomes", [])
+                crit = off.get("criterion", {})
+                if len(outcomes) == 3 and not o1:
+                    for oc in outcomes:
+                        t, pr = oc.get("type", ""), (oc.get("odds") or 0) / 1000.0
+                        if pr > 1.0:
+                            if t == "OT_ONE": o1 = pr
+                            elif t == "OT_CROSS": ox = pr
+                            elif t == "OT_TWO": o2 = pr
+                elif any(oc.get("type") in ("OT_OVER", "OT_UNDER") for oc in outcomes):
+                    line = (crit.get("line") or 0) / 1000.0
+                    if abs(line - target_line) < 0.01:
                         for oc in outcomes:
-                            t, pr = oc.get("type", ""), (oc.get("odds") or 0) / 1000.0
+                            pr = (oc.get("odds") or 0) / 1000.0
                             if pr > 1.0:
-                                if t == "OT_ONE": o1 = pr
-                                elif t == "OT_CROSS": ox = pr
-                                elif t == "OT_TWO": o2 = pr
-                    elif any(oc.get("type") in ("OT_OVER", "OT_UNDER") for oc in outcomes):
-                        line = (crit.get("line") or 0) / 1000.0
-                        if abs(line - target_line) < 0.01:
-                            for oc in outcomes:
-                                pr = (oc.get("odds") or 0) / 1000.0
-                                if pr > 1.0:
-                                    if oc.get("type") == "OT_OVER": ov = pr
-                                    elif oc.get("type") == "OT_UNDER": un = pr
-                if o1 and ox and o2:
-                    inv = (1 / o1) + (1 / ox) + (1 / o2)
-                    p1, px, p2 = round((1 / o1) / inv * 100), round((1 / ox) / inv * 100), round((1 / o2) / inv * 100)
-                    inv_ou = (1 / ov) + (1 / un)
-                    po, pu = round((1 / ov) / inv_ou * 100), round((1 / un) / inv_ou * 100)
-                    s1 = min(85, p1 + (4 if p1 > 50 else -2))
-                    parsed.append({
-                        "match": f"{home} – {away}", "comp": comp, "o1": o1, "ox": ox, "o2": o2,
-                        "ov": ov, "un": un, "p1": p1, "px": px, "p2": p2, "po": po, "pu": pu,
-                        "s1": s1, "sx": px, "s2": max(5, 100 - s1 - px)
-                    })
-                if len(parsed) >= count:
-                    break
-            if len(parsed) >= count:
-                return parsed[:count], True
+                                if oc.get("type") == "OT_OVER": ov = pr
+                                elif oc.get("type") == "OT_UNDER": un = pr
+            if o1 and ox and o2:
+                inv = (1 / o1) + (1 / ox) + (1 / o2)
+                p1, px, p2 = round((1 / o1) / inv * 100), round((1 / ox) / inv * 100), round((1 / o2) / inv * 100)
+                inv_ou = (1 / ov) + (1 / un)
+                po, pu = round((1 / ov) / inv_ou * 100), round((1 / un) / inv_ou * 100)
+                hot = 1 if any(t in comp_norm for t in top_tags) else 0
+                parsed.append({
+                    "hot": hot, "match": f"{home} – {away}", "comp": comp,
+                    "o1": o1, "ox": ox, "o2": o2, "ov": ov, "un": un,
+                    "p1": p1, "px": px, "p2": p2, "po": po, "pu": pu,
+                    "s1": p1, "sx": px, "s2": p2
+                })
+        parsed.sort(key=lambda x: x["hot"], reverse=True)
+        return parsed[:count] if len(parsed) >= count else []
     except Exception:
-        pass
+        return []
 
-    if sport_key == "hockey":
-        return [
-            {"match": "NY Rangers – San Jose Sharks", "comp": "NHL", "o1": 1.52, "ox": 4.80, "o2": 5.20, "ov": 1.75, "un": 2.08, "p1": 60, "px": 19, "p2": 21, "po": 54, "pu": 46, "s1": 74, "sx": 14, "s2": 12},
-            {"match": "Colorado Avalanche – Calgary Flames", "comp": "NHL", "o1": 1.68, "ox": 4.40, "o2": 4.20, "ov": 1.72, "un": 2.12, "p1": 55, "px": 21, "p2": 24, "po": 55, "pu": 45, "s1": 64, "sx": 18, "s2": 18},
-            {"match": "Toronto Maple Leafs – Tampa Bay", "comp": "NHL", "o1": 2.25, "ox": 4.10, "o2": 2.65, "ov": 1.68, "un": 2.18, "p1": 42, "px": 23, "p2": 35, "po": 56, "pu": 44, "s1": 44, "sx": 22, "s2": 34},
-            {"match": "Frölunda HC – Färjestad BK", "comp": "SHL", "o1": 2.15, "ox": 3.95, "o2": 2.85, "ov": 2.05, "un": 1.76, "p1": 44, "px": 24, "p2": 32, "po": 46, "pu": 54, "s1": 45, "sx": 24, "s2": 31},
-            {"match": "Skellefteå AIK – Luleå HF", "comp": "SHL", "o1": 2.05, "ox": 3.90, "o2": 3.05, "ov": 2.15, "un": 1.68, "p1": 46, "px": 24, "p2": 30, "po": 44, "pu": 56, "s1": 54, "sx": 22, "s2": 24},
-        ], False
-    return [
-        {"match": "Arsenal – Everton", "comp": "Premier League", "o1": 1.38, "ox": 4.90, "o2": 8.50, "ov": 1.74, "un": 2.10, "p1": 68, "px": 19, "p2": 13, "po": 55, "pu": 45, "s1": 81, "sx": 12, "s2": 7},
-        {"match": "Liverpool – Chelsea", "comp": "Premier League", "o1": 1.72, "ox": 4.05, "o2": 4.45, "ov": 1.62, "un": 2.30, "p1": 55, "px": 23, "p2": 22, "po": 59, "pu": 41, "s1": 57, "sx": 22, "s2": 21},
-        {"match": "Inter – Napoli", "comp": "Serie A", "o1": 1.95, "ox": 3.55, "o2": 3.90, "ov": 1.98, "un": 1.84, "p1": 48, "px": 26, "p2": 26, "po": 48, "pu": 52, "s1": 55, "sx": 24, "s2": 21},
-        {"match": "Real Sociedad – Athletic Bilbao", "comp": "La Liga", "o1": 2.55, "ox": 3.10, "o2": 2.95, "ov": 2.25, "un": 1.64, "p1": 37, "px": 30, "p2": 33, "po": 42, "pu": 58, "s1": 39, "sx": 30, "s2": 31},
-        {"match": "Bayern München – RB Leipzig", "comp": "Bundesliga", "o1": 1.55, "ox": 4.60, "o2": 5.30, "ov": 1.48, "un": 2.65, "p1": 61, "px": 21, "p2": 18, "po": 64, "pu": 36, "s1": 63, "sx": 20, "s2": 17},
-        {"match": "Atalanta – Fiorentina", "comp": "Serie A", "o1": 1.82, "ox": 3.75, "o2": 4.20, "ov": 1.78, "un": 2.04, "p1": 52, "px": 25, "p2": 23, "po": 53, "pu": 47, "s1": 51, "sx": 25, "s2": 24},
-        {"match": "Villarreal – Real Betis", "comp": "La Liga", "o1": 2.05, "ox": 3.60, "o2": 3.50, "ov": 1.85, "un": 1.95, "p1": 46, "px": 26, "p2": 28, "po": 51, "pu": 49, "s1": 45, "sx": 27, "s2": 28},
-        {"match": "Lyon – Marseille", "comp": "Ligue 1", "o1": 2.45, "ox": 3.45, "o2": 2.80, "ov": 1.72, "un": 2.12, "p1": 38, "px": 27, "p2": 35, "po": 55, "pu": 45, "s1": 36, "sx": 28, "s2": 36},
-        {"match": "Malmö FF – Häcken", "comp": "Allsvenskan", "o1": 1.62, "ox": 4.15, "o2": 4.95, "ov": 1.66, "un": 2.22, "p1": 58, "px": 23, "p2": 19, "po": 57, "pu": 43, "s1": 62, "sx": 21, "s2": 17},
-    ][:count], False
-st.markdown("## 🏆 Spel-AI Pro · Helautomatisk 1-klickskupong")
-st.caption("Balanserad 3-faktormodell (45 % skarpa odds · 30 % form & förutsättningar · 25 % EV+) · Open Stretch & Jokersystemet")
+st.markdown("## 🏆 Spel-AI Pro 4.0 · Analys, kupong och historik")
+st.caption("Balanserad 3-faktormodell (45 % skarpa odds · 30 % form & förutsättningar · 25 % EV+) · Open Stretch & Jokersystemet (4-6-3)")
 
-tabs = st.tabs([
+d5_hockey_live = fetch_kambi_live_pool("hockey", 5)
+d5_foot_live = fetch_kambi_live_pool("football", 5)
+big9_live = fetch_kambi_live_pool("football", 9)
+has_live_kambi = bool(d5_hockey_live or d5_foot_live or big9_live)
+
+tab_names = [
     "📅 Tävlingskalender",
-    "🐎 Trav & Kupongbyggare",
-    "⚽ Stryktipset · Europatipset · Topptipset",
-    "🎯 Enskilda Spel (Trav & Sport EV+)",
-    "🏒 Daily 5 & Big 9 (ATG Sport)",
-    "📊 Mina Spel & Resultat"
-])
-
+    "🐎 Trav | V85 · V75 · V86 · GS75 · V64 · V5 · V4",
+    "⚽ Fotboll | Stryktipset · Europatipset · Topptipset",
+    "🎯 DD/LD & Enloppsspel (Trav & Sport EV+)",
+]
+if has_live_kambi:
+    tab_names.append("🏒 Daily 5 & Big 9 (Live ATG Sport)")
+tab_names.append("📊 Mina Spel & Resultat")
+tabs = st.tabs(tab_names)
 with tabs[0]:
     st.subheader("📅 Tävlingskalender · Snabbval till Travbyggaren")
     c1, c2, c3 = st.columns(3)
     d0 = datetime.now().strftime("%Y-%m-%d")
     d1 = (datetime.now() + timedelta(days=1)).strftime("%Y-%m-%d")
     d2 = (datetime.now() + timedelta(days=2)).strftime("%Y-%m-%d")
-    with c1:
-        st.markdown(f"<div class='card'><h4>🔥 I dag ({d0})</h4><p>V86 / V64 / V5 · Topptipset · Daily 5</p></div>", unsafe_allow_html=True)
-        if st.button("Ladda I dag i Travbyggaren", key="cal_d0", use_container_width=True):
-            st.session_state.trav_date = d0
-            st.success(f"Datum satt till {d0}!")
-    with c2:
-        st.markdown(f"<div class='card'><h4>⭐ I morgon ({d1})</h4><p>V75 / V85 · Stryktipset · Big 9</p></div>", unsafe_allow_html=True)
-        if st.button("Ladda I morgon i Travbyggaren", key="cal_d1", use_container_width=True):
-            st.session_state.trav_date = d1
-            st.success(f"Datum satt till {d1}!")
-    with c3:
-        st.markdown(f"<div class='card'><h4>📆 Övermorgon ({d2})</h4><p>GS75 / V64 · Europatipset · Daily 5</p></div>", unsafe_allow_html=True)
-        if st.button("Ladda Övermorgon i Travbyggaren", key="cal_d2", use_container_width=True):
-            st.session_state.trav_date = d2
-            st.success(f"Datum satt till {d2}!")
+    for col_box, title_d, sub_d, dt_val, k_btn in [
+        (c1, f"🔥 I dag ({d0})", "Hämtar dagens & kommande 7 dagars ATG-omgångar", d0, "cal_d0"),
+        (c2, f"⭐ I morgon ({d1})", "V86 / V64 / V5 · Topptipset", d1, "cal_d1"),
+        (c3, f"📆 Övermorgon ({d2})", "V75 / V85 / GS75 · Stryktipset", d2, "cal_d2"),
+    ]:
+        with col_box:
+            st.markdown(f"<div class='atg-card'><div class='atg-card-top'><span>{title_d}</span></div><div style='padding:12px;'>{sub_d}</div></div>", unsafe_allow_html=True)
+            if st.button(f"Ladda från {dt_val}", key=k_btn, use_container_width=True):
+                st.session_state.trav_date = dt_val
+                st.success(f"Startdatum satt till {dt_val}!")
 
 with tabs[1]:
-    st.subheader(f"🐎 Trav & Kupongbyggare ({st.session_state.trav_date})")
     games_dict, is_atg_live = fetch_atg_games(st.session_state.trav_date)
     if is_atg_live:
-        st.markdown("<span class='live-pill'>🟢 Live-data hämtad från ATG (odds, streck, spår, balans & strykningar)</span>", unsafe_allow_html=True)
+        st.markdown("<span class='live-pill'>🟢 100 % Live-data hämtad från ATG (7-dagarskalender · odds, streck, spår, balans & strykningar)</span>", unsafe_allow_html=True)
     else:
         st.markdown("<span class='fallback-pill'>🟡 Reservläge (ATG-API ej nåbart – Åby Open Stretch-mall aktiv)</span>", unsafe_allow_html=True)
 
-    ct1, ct2, ct3 = st.columns([1.8, 1.1, 1.1])
+    ct1, ct2, ct3 = st.columns([2.0, 1.0, 1.0])
     with ct1:
-        trav_pool = st.selectbox("Omgång / Streckspel", list(games_dict.keys()), key="trav_pool_sel")
+        trav_pool = st.selectbox("Omgång / Streckspel (7 dagar framåt)", list(games_dict.keys()), key="trav_pool_sel")
     game_data = games_dict[trav_pool]
     gtype, races = game_data["type"], game_data["races"]
     radpris = TRAV_RADPRISER.get(gtype, 0.60)
@@ -725,7 +721,7 @@ with tabs[1]:
         max_insats = st.number_input(f"Max insats kr (radpris {radpris:.2f} kr)", min_value=12, max_value=25000, value=360, step=12, key="trav_budget")
     with ct3:
         st.write("")
-        build_trav = st.button("⚡ 1-Klicks-kupong (Omanalysera)", type="primary", key="build_trav_btn", use_container_width=True)
+        build_trav = st.button("⚙ Bygg system (Omanalysera)", type="primary", key="build_trav_btn", use_container_width=True)
 
     pool_key = f"{trav_pool}_{st.session_state.trav_date}"
     if pool_key not in st.session_state.trav_selected or build_trav:
@@ -762,45 +758,37 @@ with tabs[1]:
 
         st.session_state.trav_selected[pool_key] = sel_map
         st.session_state.trav_scratched[pool_key] = scr_map
+
     sel_map = st.session_state.trav_selected[pool_key]
     scr_map = st.session_state.trav_scratched[pool_key]
-
     avd_lists = [sel_map[i + 1] if sel_map[i + 1] else [races[i]["horses"][0]["nr"]] for i in range(len(races))]
     final_trav_rows = len(list(itertools.product(*avd_lists)))
     total_trav_cost = round(final_trav_rows * radpris, 2)
+    st.session_state["active_trav_analysis"] = {"pool": trav_pool, "gtype": gtype, "date": st.session_state.trav_date, "races": races}
 
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Systemtyp", f"Rakt {gtype} ({sum(1 for v in sel_map.values() if len(v)==1)} spikar)")
-    m2.metric("Antal rader", f"{final_trav_rows} rader")
-    m3.metric("Kupongkostnad", f"{total_trav_cost:.2f} kr")
-    m4.metric("Kvar till maxbudget", f"{max_insats - total_trav_cost:+.2f} kr")
-    st.session_state["active_trav_analysis"] = {"pool": trav_pool, "date": st.session_state.trav_date, "races": races}
-
-    col_main, col_side = st.columns([2.35, 1.0])
+    col_t_left, col_t_right = st.columns([2.25, 1.05])
     spike_summary_lines, faded_summary_lines = [], []
 
-    with col_main:
+    with col_t_left:
+        counts_str = " · ".join(f"Avd {i+1}: {len(sel_map[i+1])}" for i in range(len(races)))
+        st.markdown(f"<div class='atg-hdr'><span>{gtype} · {trav_pool}</span><span>INSATS: {final_trav_rows} × {radpris:.2f} = {total_trav_cost:.2f} KR</span></div>", unsafe_allow_html=True)
+        st.caption(f"Hästar per avdelning: {counts_str}")
+
         for idx, r in enumerate(races):
             avd_nr = idx + 1
             horses = r["horses"]
             top_h = horses[0]
-            is_fall = (top_h["streck"] >= 68 and top_h["ev"] <= -10)
-            is_warn = (top_h["streck"] >= 58 and -10 < top_h["ev"] <= -6)
-            badge_html = ""
-            if len(sel_map[avd_nr]) == 1:
+            n_sel = len(sel_map[avd_nr])
+            tag_cls = "tag-spik" if n_sel == 1 else ("tag-las" if n_sel == 2 else "tag-gard")
+            tag_lbl = "SPIK" if n_sel == 1 else ("LÅS" if n_sel == 2 else "GARDERING")
+            if n_sel == 1:
                 sp_h = next((h for h in horses if h["nr"] == sel_map[avd_nr][0]), top_h)
-                badge_html = f"<span class='badge-green'>🔒 SPIK: #{sp_h['nr']} {sp_h['namn']}</span>"
-                spike_summary_lines.append(f"Avd {avd_nr}: #{sp_h['nr']} {sp_h['namn']} ({sp_h['odds_prob']:.0f}% vinstchans, {sp_h['ev']:+.0f}% EV)")
-            elif is_fall:
-                badge_html = f"<span class='badge-red'>⚠️ FÄLL FAVORIT: #{top_h['nr']} {top_h['namn']} ({top_h['streck']:.0f}% streck / {top_h['ev']:+.0f}% EV)</span>"
-                if top_h["nr"] not in sel_map[avd_nr]:
-                    faded_summary_lines.append(f"Avd {avd_nr}: #{top_h['nr']} {top_h['namn']} ({top_h['streck']:.0f}% streck mot {top_h['odds_prob']:.0f}% chans)")
-            elif is_warn:
-                badge_html = f"<span class='badge-yellow'>⚡ VARNING PÅ FAVORIT: #{top_h['nr']} {top_h['namn']} ({top_h['ev']:+.0f}% EV)</span>"
+                spike_summary_lines.append(f"Avd {avd_nr}: #{sp_h['nr']} {sp_h['namn']} ({sp_h['odds_prob']:.0f}% chans, {sp_h['ev']:+.0f}% EV)")
+            elif top_h["streck"] >= 68 and top_h["ev"] <= -10 and top_h["nr"] not in sel_map[avd_nr]:
+                faded_summary_lines.append(f"Avd {avd_nr}: #{top_h['nr']} {top_h['namn']} ({top_h['streck']:.0f}% streck)")
 
-            comment_txt = generate_trav_comment(r, sel_map[avd_nr])
-            st.markdown(f"<div class='card'><div><strong>Avd {avd_nr}</strong> · {r['dist']} · <strong>Uttagna: {sel_map[avd_nr]}</strong> {badge_html}</div><div class='comment-txt'>💬 {comment_txt}</div></div>", unsafe_allow_html=True)
-            btn_cols = st.columns(15)
+            st.markdown(f"<div class='atg-card'><div class='atg-card-top'><span>AVD {avd_nr} · {r['dist']} · Uttagna: {sel_map[avd_nr]}</span><span class='{tag_cls}'>{tag_lbl}</span></div><div style='padding:6px 12px;' class='comment-txt'>💬 {generate_trav_comment(r, sel_map[avd_nr])}</div></div>", unsafe_allow_html=True)
+            btn_cols = st.columns(16)
             for h_num in range(1, 16):
                 with btn_cols[h_num - 1]:
                     is_sel, is_scr = (h_num in sel_map[avd_nr]), (h_num in scr_map[avd_nr])
@@ -811,220 +799,193 @@ with tabs[1]:
                             elif not is_sel and len(sel_map[avd_nr]) < 5:
                                 sel_map[avd_nr] = sorted(sel_map[avd_nr] + [h_num])
                             st.rerun()
+            with btn_cols[15]:
+                if st.button("ALLA", key=f"alla_{pool_key}_{avd_nr}", type="secondary", use_container_width=True):
+                    act_nrs = [h["nr"] for h in horses if not h["scratched"] and 1 <= h["nr"] <= 15]
+                    sel_map[avd_nr] = [act_nrs[0]] if len(sel_map[avd_nr]) >= len(act_nrs) else act_nrs
+                    st.rerun()
+    with col_t_right:
+        st.markdown(f"<div class='receipt-box'><div class='receipt-hdr'>SPELKVITTO · {gtype} · {trav_pool.split('·')[1].strip() if '·' in trav_pool else 'ATG'}</div><div style='padding:10px;display:grid;grid-template-columns:1fr 1fr;gap:8px;'><div class='kpi-card'><div class='kpi-lbl'>ANTAL RADER</div><div class='kpi-val'>{final_trav_rows}</div></div><div class='kpi-card'><div class='kpi-lbl'>TOTAL INSATS (KR)</div><div class='kpi-val'>{total_trav_cost:.2f}</div></div></div></div>", unsafe_allow_html=True)
 
-    with col_side:
-        st.markdown("### 📊 A-B-C-rank & Poäng (1–3)")
-        st.caption("3p = A-häst / Spik · 2p = B-häst / EV+ · 1p = C-häst / Rensare")
+        share_lines = [f"🐎 {trav_pool} ({st.session_state.trav_date}) – {final_trav_rows} rader ({total_trav_cost:.2f} kr)"]
+        share_lines.append("🔒 Spikar: " + (", ".join(spike_summary_lines) if spike_summary_lines else "Garderat system"))
+        if faded_summary_lines:
+            share_lines.append("⚠️ Fällda favoriter: " + " | ".join(faded_summary_lines))
         for idx, r in enumerate(races):
-            avd_nr = idx + 1
-            rows_html = ""
-            for h in r["horses"][:6]:
-                if h["scratched"]:
-                    rows_html += f"<div style='color:#dc2626;text-decoration:line-through;font-size:0.8rem;'>#{h['nr']} {h['namn']} (Struken)</div>"
-                else:
-                    rows_html += f"<div style='font-size:0.81rem;margin-bottom:3px;'><span class='rank-{h['rank'].lower()}'>{h['rank']}</span><span class='pt-{h['pts']}'>{h['pts']}p</span><strong>#{h['nr']} {h['namn']}</strong> · S:{h['streck']:.0f}% O:{h['odds_prob']:.0f}% ({h['ev']:+.0f}%)</div>"
-            st.markdown(f"<div class='side-card'><strong>Avd {avd_nr}</strong>{rows_html}</div>", unsafe_allow_html=True)
+            share_lines.append(f"Avd {idx+1}: {sel_map[idx+1]} – {generate_trav_comment(r, sel_map[idx+1])}")
+        trav_share_text = "\n".join(share_lines)
 
-    share_lines = [f"🐎 {trav_pool} ({st.session_state.trav_date}) – {final_trav_rows} rader ({total_trav_cost:.0f} kr)"]
-    share_lines.append("🔒 Spikar: " + (", ".join(spike_summary_lines) if spike_summary_lines else "Garderat system utan spik"))
-    if faded_summary_lines:
-        share_lines.append("⚠️ Fällda favoriter: " + " | ".join(faded_summary_lines))
-    for idx, r in enumerate(races):
-        share_lines.append(f"Avd {idx+1}: {sel_map[idx+1]} – {generate_trav_comment(r, sel_map[idx+1])}")
-    trav_share_text = "\n".join(share_lines)
-
-    b_col1, b_col2 = st.columns(2)
-    with b_col1:
-        with st.popover("📋 Kopiera sammanfattning till andelsköpare", use_container_width=True):
-            st.caption("Klicka på kopieringsikonen uppe till höger i rutan för att klistra in i Tillsammans-chatten:")
+        with st.popover("▣ Kopiera till ombud / Tillsammans", use_container_width=True):
             st.code(trav_share_text, language="text")
-    with b_col2:
         if st.button("✅ Markera som inlämnad", type="primary", key="submit_trav_btn", use_container_width=True):
             st.session_state.submitted_bets.append({"Datum": datetime.now().strftime("%Y-%m-%d %H:%M"), "Spelform": f"{trav_pool} ({st.session_state.trav_date})", "Typ": "Trav", "Rader": final_trav_rows, "Insats (kr)": total_trav_cost, "Vinst (kr)": 0.0, "Status": "Inlämnad"})
             save_bets(st.session_state.submitted_bets)
             st.success("✅ Kupongen har loggats i Mina Spel & Resultat!")
+
+        with st.expander("📊 Hästanalys · A-B-C-rank & Poäng (1–3)", expanded=True):
+            for idx, r in enumerate(races):
+                st.markdown(f"**Avd {idx+1} · {r['dist']}**")
+                for h in r["horses"][:5]:
+                    if h["scratched"]:
+                        st.markdown(f"<span style='color:#dc2626;text-decoration:line-through;font-size:0.8rem;'>#{h['nr']} {h['namn']} (Struken)</span>", unsafe_allow_html=True)
+                    else:
+                        st.markdown(f"<span style='font-size:0.8rem;'><strong>[{h['rank']} · {h['pts']}p]</strong> #{h['nr']} {h['namn']} · Spel: {h['streck']:.0f}% · Chans: {h['odds_prob']:.0f}% ({h['ev']:+.0f}%)</span>", unsafe_allow_html=True)
+
 with tabs[2]:
-    st.subheader("⚽ Stryktipset · Europatipset · Topptipset (Live Svenska Spel-data)")
     rounds_dict, is_svs_live = fetch_svs_rounds()
     if is_svs_live:
-        st.markdown("<span class='live-pill'>🟢 Live-data hämtad från Svenska Spel (Svenska Folket & Marknadsodds)</span>", unsafe_allow_html=True)
+        st.markdown("<span class='live-pill'>🟢 100 % Live-data hämtad från Svenska Spel (Svenska Folket & Marknadsodds)</span>", unsafe_allow_html=True)
     else:
         st.markdown("<span class='fallback-pill'>🟡 Reservläge (Svenska Spel API ej nåbart – komplett omgångsmall aktiv)</span>", unsafe_allow_html=True)
 
-    cs1, cs2, cs3, cs4 = st.columns([2.2, 2.0, 1.0, 1.1])
+    cs1, cs2, cs3, cs4 = st.columns([2.1, 2.0, 1.0, 1.0])
     with cs1:
-        selected_round_name = st.selectbox("Välj omgång", list(rounds_dict.keys()), key="sport_round_sel")
+        selected_round_name = st.selectbox("Omgång", list(rounds_dict.keys()), key="sport_round_sel")
     round_data = rounds_dict[selected_round_name]
     game_type, n_matches = round_data["game_type"], round_data["rows"]
-
-    if game_type == "Topptipset":
-        avail_systems = ["Topptipset Reducerat (2 spikar + 2×[1 Hel + 2 Halv] = 16 rader)", "Matematiskt system"]
-    else:
-        avail_systems = [s for s in SPORT_SYSTEM_SPECS.keys() if "Topptipset" not in s]
-
+    avail_systems = ["Topptipset Reducerat (2 spikar + 2×[1 Hel + 2 Halv] = 16 rader)", "Matematiskt system"] if game_type == "Topptipset" else [s for s in SPORT_SYSTEM_SPECS.keys() if "Topptipset" not in s]
     with cs2:
-        selected_system = st.selectbox("Spelsätt (R- / U- / 192 / Jokersystemet)", avail_systems, key="sport_sys_sel")
+        selected_system = st.selectbox("Spelsätt (Jokersystemet / R- / U-system)", avail_systems, key="sport_sys_sel")
     spec = SPORT_SYSTEM_SPECS[selected_system]
     with cs3:
         budget_kr = st.number_input("Budget (kr)", min_value=1, max_value=10000, value=192 if game_type != "Topptipset" else 16, step=16, key="sport_budget_kr")
     with cs4:
         calc_target_rows = spec["target"] if spec["target"] is not None else int(budget_kr)
         st.write("")
-        st.button("⚡ 1-Klicks-kupong", type="primary", key="build_sport_btn", use_container_width=True)
+        st.button("⚙ Bygg system", type="primary", key="build_sport_btn", use_container_width=True)
 
     if spec["mode"] in ("joker", "rf"):
-        st.markdown("**🎯 Jokersystemet / Utgångsgrupper (3 × [1 Hel + 2 Halv] · Balanserad 1 favorit + 2 EV+-drag per grupp)**")
         ug1, ug2, ug3 = st.columns(3)
-        with ug1:
-            u1_range = st.slider("Utgång 1 · Min–Max träffar", 0, 3, (2, 2), key="u1_sl")
-        with ug2:
-            u2_range = st.slider("Utgång 2 · Min–Max träffar", 0, 3, (2, 2), key="u2_sl")
-        with ug3:
-            u3_range = st.slider("Utgång 3 · Min–Max träffar", 0, 3, (2, 2), key="u3_sl")
+        with ug1: u1_range = st.slider("Utgång 1 (1 Hel + 2 Halv) · Min–Max", 0, 3, (2, 2), key="u1_sl")
+        with ug2: u2_range = st.slider("Utgång 2 (1 Hel + 2 Halv) · Min–Max", 0, 3, (2, 2), key="u2_sl")
+        with ug3: u3_range = st.slider("Utgång 3 (1 Hel + 2 Halv) · Min–Max", 0, 3, (2, 2), key="u3_sl")
     else:
         u1_range = u2_range = u3_range = (0, 3)
 
-    plan, txt_export, base_rows, actual_rows = generate_sport_system(
-        round_data["matches"], selected_system, calc_target_rows, u1_range, u2_range, u3_range, game_type
-    )
-
-    sm1, sm2, sm3 = st.columns(3)
-    sm1.metric("Grundrader (matematisk ram)", f"{base_rows} rader")
-    sm2.metric("Inlämningsklara enkelrader", f"{actual_rows} rader")
-    sm3.metric("Total kostnad", f"{actual_rows} kr")
+    plan, txt_export, base_rows, actual_rows = generate_sport_system(round_data["matches"], selected_system, calc_target_rows, u1_range, u2_range, u3_range, game_type)
     st.session_state["active_sport_analysis"] = {"round": selected_round_name, "plan": plan}
 
+    col_s_left, col_s_right = st.columns([2.25, 1.05])
     sport_spikes, sport_fades = [], []
-    for row in plan:
-        c1, c2, c3, c4, c5 = st.columns([2.6, 1.3, 2.3, 1.3, 1.0])
-        badges = ""
-        if row["is_fall"]:
-            badges += f"<span class='badge-red'>🔴 FAVORIT ATT FÄLLA ({row['top_s']} {row['top_ev']:+d}%)</span>"
-            sport_fades.append(f"Match {row['nr']} {row['match']} ({row['top_s']} {row['top_ev']:+d}% EV)")
-        elif row["is_warn"]:
-            badges += f"<span class='badge-yellow'>🟡 VARNING PÅ FAVORIT ({row['top_s']} {row['top_ev']:+d}%)</span>"
-        if row["has_ev_plus"]:
-            badges += f"<span class='badge-green'>🟢 EV+ DRAG ({row['best_ev']})</span>"
-        if len(row["chosen"]) == 1:
-            sport_spikes.append(f"Match {row['nr']} {row['match']} ({row['chosen'][0]})")
+    with col_s_left:
+        st.markdown(f"<div class='svs-hdr'>Nr &nbsp;|&nbsp; Match &nbsp;|&nbsp; AI 1-X-2 &nbsp;|&nbsp; STRECK 1-X-2 &nbsp;|&nbsp; Utgång &nbsp;|&nbsp; Tecken</div>", unsafe_allow_html=True)
+        for idx_r, row in enumerate(plan):
+            row_cls = "svs-row-even" if idx_r % 2 == 0 else "svs-row-odd"
+            badges = ""
+            if row["is_fall"]:
+                badges += f"<span class='badge-red'>🔴 FÄLL ({row['top_s']} {row['top_ev']:+d}%)</span>"
+                sport_fades.append(f"Match {row['nr']} {row['match']} ({row['top_s']} {row['top_ev']:+d}% EV)")
+            elif row["is_warn"]:
+                badges += f"<span class='badge-yellow'>🟡 VARNING ({row['top_s']} {row['top_ev']:+d}%)</span>"
+            if row["has_ev_plus"]:
+                badges += f"<span class='badge-green'>🟢 EV+ ({row['best_ev']})</span>"
+            if len(row["chosen"]) == 1:
+                sport_spikes.append(f"Match {row['nr']} {row['match']} ({row['chosen'][0]})")
 
-        c1.markdown(f"**{row['nr']}. {row['match']}** {badges}<div class='comment-txt'>💬 {row['comment']}</div>", unsafe_allow_html=True)
-        c2.caption(f"Streck: {row['streck_str']}\nOdds: {row['odds_str']}")
+            pills_html = ""
+            for s in ["1", "X", "2"]:
+                is_u = (spec["mode"] in ("joker", "rf", "topp") and row["utg_group"] != "–" and row["utg_group"] != "Fri hel" and s in row["utg_list"])
+                is_ev_alt = (s not in row["chosen"] and row["ev_map"][s] >= 4)
+                if is_u:
+                    pills_html += f"<span class='sign-u'>{s} (U)</span>"
+                elif s in row["chosen"]:
+                    lbl = f"{s} {row['rf'][s]}%" if spec["mode"] == "rf" else s
+                    pills_html += f"<span class='sign-on'>{lbl}</span>"
+                elif is_ev_alt:
+                    pills_html += f"<span class='sign-ev'>{s} EV+</span>"
+                else:
+                    pills_html += f"<span class='sign-off'>{s}</span>"
 
-        pills_html = ""
-        for s in ["1", "X", "2"]:
-            cls = "sign-active" if s in row["chosen"] else "sign-inactive"
-            lbl = f"{s} · {row['rf'][s]}%" if spec["mode"] == "rf" else s
-            pills_html += f"<span class='{cls}'>{lbl}</span>"
-        c3.markdown(pills_html, unsafe_allow_html=True)
-        c3.markdown(pills_html, unsafe_allow_html=True)
-        if spec["mode"] in ("joker", "rf", "topp"):
-            if row["utg_group"] == "Fri hel":
-                utg_disp = "Fri hel (1X2)"
-            elif row["utg_group"] != "–":
-                utg_disp = f"{row['utg_group']}: {row['utg']}"
-            else:
-                utg_disp = f"Spik: {row['utg']}"
-            c4.markdown(f"<span class='utg-box'>{utg_disp}</span>", unsafe_allow_html=True)
-        else:
-            c4.caption(f"Värdekvot: {row['val_ratio']:.2f}")
-               else:
-            c4.caption(f"Värdekvot: {row['val_ratio']:.2f}")
-        c5.markdown(f"**{row['best_ev']}**")
+            utg_disp = "Fri hel" if row["utg_group"] == "Fri hel" else (f"{row['utg_group']} (min 2, max 2)" if row["utg_group"] != "–" else "Spik")
+            st.markdown(f"<div class='{row_cls}'><div style='display:flex;justify-content:space-between;align-items:center;'><div><strong>{row['nr']}. {row['match']}</strong> {badges}<br><span style='font-size:0.8rem;color:#475569;'>AI: {row['odds_str']} · Streck: {row['streck_str']} · <strong>{utg_disp}</strong></span></div><div>{pills_html}</div></div><div class='comment-txt'>💬 {row['comment']}</div></div>", unsafe_allow_html=True)
+    with col_s_right:
+        garanti_txt = "12 rätt" if ("12 rätt" in selected_system or spec["mode"] in ("joker", "rf")) else ("8 rätt" if game_type == "Topptipset" else "Matematisk")
+        st.markdown(f"<div class='receipt-box'><div class='receipt-hdr'>SVENSKA SPEL · {selected_system.upper()}</div><div style='padding:10px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;'><div class='kpi-card'><div class='kpi-lbl'>ANTAL RADER</div><div class='kpi-val'>{actual_rows}</div></div><div class='kpi-card'><div class='kpi-lbl'>TOTAL INSATS</div><div class='kpi-val'>{actual_rows} kr</div></div><div class='kpi-card'><div class='kpi-lbl'>VINSTGARANTI</div><div class='kpi-val' style='font-size:1.0rem;'>{garanti_txt}</div></div></div></div>", unsafe_allow_html=True)
 
+        grund_str = " | ".join(f"{r['nr']}: {r['chosen'][0]}" for r in plan)
+        u_str = " | ".join(f"{r['nr']}: {r['utg']}" for r in plan if r["utg_group"] not in ("–", "Fri hel"))
+        ombud_txt = f"Kryssa i system: {selected_system}\nGrundrader: {base_rows} → Enkelrader: {actual_rows} ({actual_rows} kr)\nVinstgaranti: {garanti_txt}\nGrundrad: {grund_str}\nU-tecken: {u_str or 'Inga U-tecken'}"
+        st.markdown(f"<div class='receipt-box'><div class='receipt-hdr'>SYSTEMKUPONG FÖR OMBUD</div><div style='padding:10px;font-size:0.82rem;white-space:pre-line;'>{ombud_txt}</div></div>", unsafe_allow_html=True)
 
-    st.divider()
-    sport_share_lines = [f"⚽ {selected_round_name} · {selected_system} ({actual_rows} rader / {actual_rows} kr)"]
-    sport_share_lines.append("🔒 Spikar: " + (", ".join(sport_spikes) if sport_spikes else "Inga spikar"))
-    if sport_fades:
-        sport_share_lines.append("⚠️ Fällda favoriter: " + " | ".join(sport_fades))
-    for r in plan:
-        sport_share_lines.append(f"{r['nr']}. {r['match']} [{''.join(r['chosen'])}] – {r['comment']}")
-    sport_share_text = "\n".join(sport_share_lines)
+        sport_share_lines = [f"⚽ {selected_round_name} · {selected_system} ({actual_rows} rader / {actual_rows} kr)", "🔒 Spikar: " + (", ".join(sport_spikes) if sport_spikes else "Inga spikar")]
+        if sport_fades:
+            sport_share_lines.append("⚠️ Fällda favoriter: " + " | ".join(sport_fades))
+        for r in plan:
+            sport_share_lines.append(f"{r['nr']}. {r['match']} [{''.join(r['chosen'])}] – {r['comment']}")
 
-    ex1, ex2, ex3 = st.columns(3)
-    with ex1:
-        st.download_button(label=f"📥 Ladda ner .txt-enkelradsfil ({actual_rows} rader)", data=txt_export, file_name=f"{game_type.lower()}_{actual_rows}rader.txt", mime="text/plain", use_container_width=True)
-    with ex2:
-        with st.popover("📋 Kopiera sammanfattning till andelsköpare", use_container_width=True):
-            st.caption("Kopiera texten nedan till Svenska Spel Tillsammans-chatten:")
-            st.code(sport_share_text, language="text")
-    with ex3:
+        with st.popover("▣ Kopiera till ombud / Tillsammans", use_container_width=True):
+            st.code("\n".join(sport_share_lines), language="text")
+        st.download_button(f"↓ Spara .txt ({actual_rows} rader)", data=txt_export, file_name=f"{game_type.lower()}_{actual_rows}rader.txt", mime="text/plain", use_container_width=True)
         if st.button("✅ Markera som inlämnad", type="primary", key="submit_sport_btn", use_container_width=True):
             st.session_state.submitted_bets.append({"Datum": datetime.now().strftime("%Y-%m-%d %H:%M"), "Spelform": f"{selected_round_name} ({selected_system})", "Typ": "Sport", "Rader": actual_rows, "Insats (kr)": float(actual_rows), "Vinst (kr)": 0.0, "Status": "Inlämnad"})
             save_bets(st.session_state.submitted_bets)
-            st.success("✅ Kupongen har sparats under Mina Spel & Resultat!")
-with tabs[3]:
-    st.subheader("🎯 Enskilda Spel · Direkt kopplade till din pågående analys")
-    st.caption("Hämtar automatiskt hästar, odds och EV+ från vald travomgång samt de starkaste oddsspelen från vald sportkupong.")
-    es_trav_col, es_sport_col = st.columns(2)
+            st.success("✅ Kupongen har loggats i Mina Spel & Resultat!")
 
-    with es_trav_col:
-        st.markdown("### 🐎 Enskilda ATG-spel (Kopplade till Travfliken)")
+with tabs[3]:
+    st.subheader("🎯 DD/LD & Enloppsspel · Direkt kopplade till din pågående analys")
+    es_t, es_s = st.columns(2)
+    with es_t:
+        st.markdown("### 🐎 ATG Enloppsspel (DD/LD · Top7 · Trio · Tvilling/Komb · V&P)")
         t_ctx = st.session_state.get("active_trav_analysis")
         if not t_ctx or not t_ctx.get("races"):
-            st.info("Öppna fliken 'Trav & Kupongbyggare' först så laddas omgångens hästar in här automatiskt.")
+            st.info("Öppna Travfliken först så laddas omgångens hästar in här automatiskt.")
         else:
             t_races = t_ctx["races"]
-            st.caption(f"Aktiv omgång: **{t_ctx['pool']}** ({t_ctx['date']})")
-            all_t_horses = [{"avd": r["avd"], "dist": r["dist"], "h": h} for r in t_races for h in r["horses"] if not h["scratched"]]
-            ev_sorted = sorted(all_t_horses, key=lambda x: x["h"]["ev"], reverse=True)
-            ai_sorted = sorted(all_t_horses, key=lambda x: x["h"]["ai_pct"], reverse=True)
+            all_th = [{"avd": r["avd"], "dist": r["dist"], "h": h} for r in t_races for h in r["horses"] if not h["scratched"]]
+            ev_s = sorted(all_th, key=lambda x: x["h"]["ev"], reverse=True)
+            ai_s = sorted(all_th, key=lambda x: x["h"]["ai_pct"], reverse=True)
+            t_mode = st.selectbox("Spelform", ["DD / LD (Dagens/Lunch Dubbel)", "Top7 (V75/GS75)", "Trio (Högvärde)", "Tvilling / Komb", "Vinnare & Plats (EV+)"], key="es_t_mode")
+            t_kr = st.number_input("Insats (kr)", min_value=5, max_value=5000, value=50, step=5, key="es_t_kr")
 
-            t_bet_type = st.selectbox("Välj ATG-spelform", ["Vinnare (EV+)", "Plats (EV+)", "Tvilling (A × A/B)", "Komb (1:a × 2:a)", "Trio (Högvärde)", "Dagens Dubbel / Lunch Dubbel (DD/LD)"], key="es_trav_type")
-            t_stake = st.number_input("Total insats (kr)", min_value=5, max_value=5000, value=50, step=5, key="es_trav_stake")
-
-            if ("Vinnare" in t_bet_type or "Plats" in t_bet_type) and ev_sorted:
-                is_plats = "Plats" in t_bet_type
-                for idx_v, item in enumerate(ev_sorted[:3], start=1):
-                    h = item["h"]
-                    mode_lbl = "Plats" if is_plats else "Vinnare"
-                    lbl = f"{mode_lbl} · {t_ctx['pool']} Avd {item['avd']}: #{h['nr']} {h['namn']} @ {h['odds']:.2f}"
-                    extra_info = f"Platschans: ~{min(88, round(h['ai_pct']*1.65))}%" if is_plats else f"Verklig chans: {h['odds_prob']:.0f}% · Streck: {h['streck']:.0f}%"
-                    st.markdown(f"<div class='card'><strong>#{idx_v} Avd {item['avd']} · #{h['nr']} {h['namn']}</strong> ({h['kusk']})<br>Vinnarodds: <strong>{h['odds']:.2f}</strong> · {extra_info} · <span class='badge-green'>EV {h['ev']:+.1f}%</span></div>", unsafe_allow_html=True)
-                    if st.button(f"✅ Logga {mode_lbl} #{h['nr']} {h['namn']} ({t_stake} kr)", key=f"log_vp_{mode_lbl}_{idx_v}"):
-                        st.session_state.submitted_bets.append({"Datum": datetime.now().strftime("%Y-%m-%d %H:%M"), "Spelform": lbl, "Typ": "Enskilt Trav", "Rader": 1, "Insats (kr)": float(t_stake), "Vinst (kr)": 0.0, "Status": "Inlämnad"})
-                        save_bets(st.session_state.submitted_bets)
-                        st.success("Sparat i Mina Spel & Resultat!")
-            elif "Tvilling" in t_bet_type or "Komb" in t_bet_type:
-                avd_choice = st.selectbox("Välj avdelning", [f"Avd {r['avd']} · {r['dist']}" for r in t_races], key="es_tv_avd")
-                sel_avd_idx = int(avd_choice.split()[1]) - 1
-                act = [h for h in t_races[sel_avd_idx]["horses"] if not h["scratched"]]
+            if "DD" in t_mode and len(t_races) >= 2:
+                r1 = [h for h in t_races[-2]["horses"] if not h["scratched"]][:2]
+                r2 = [h for h in t_races[-1]["horses"] if not h["scratched"]][:3]
+                lbl = f"DD/LD · {t_ctx['pool']}: {[h['nr'] for h in r1]} × {[h['nr'] for h in r2]} ({len(r1)*len(r2)} rader)"
+                st.markdown(f"<div class='atg-card'><div class='atg-card-top'><span>DD-1 / LD-1 & DD-2 / LD-2</span><span>{len(r1)*len(r2)} rader</span></div><div style='padding:10px;'>Avd {len(t_races)-1}: <strong>{', '.join('#'+str(h['nr'])+' '+h['namn'] for h in r1)}</strong><br>Avd {len(t_races)}: <strong>{', '.join('#'+str(h['nr'])+' '+h['namn'] for h in r2)}</strong></div></div>", unsafe_allow_html=True)
+                if st.button("✅ Logga DD/LD", key="btn_es_dd"):
+                    st.session_state.submitted_bets.append({"Datum": datetime.now().strftime("%Y-%m-%d %H:%M"), "Spelform": lbl, "Typ": "Enskilt Trav", "Rader": len(r1)*len(r2), "Insats (kr)": float(t_kr), "Vinst (kr)": 0.0, "Status": "Inlämnad"})
+                    save_bets(st.session_state.submitted_bets); st.success("Sparat!")
+            elif "Top7" in t_mode and ai_s:
+                top_avd = ai_s[0]["avd"]
+                act7 = [h for h in t_races[top_avd - 1]["horses"] if not h["scratched"]][:7]
+                lbl = f"Top7 · {t_ctx['pool']} Avd {top_avd}: {[h['nr'] for h in act7]}"
+                st.markdown(f"<div class='atg-card'><div class='atg-card-top'><span>TOP7 · Avd {top_avd}</span></div><div style='padding:10px;'>Rank 1–7: <strong>{', '.join('#'+str(h['nr'])+' '+h['namn'] for h in act7)}</strong></div></div>", unsafe_allow_html=True)
+                if st.button("✅ Logga Top7", key="btn_es_t7"):
+                    st.session_state.submitted_bets.append({"Datum": datetime.now().strftime("%Y-%m-%d %H:%M"), "Spelform": lbl, "Typ": "Enskilt Trav", "Rader": 1, "Insats (kr)": float(t_kr), "Vinst (kr)": 0.0, "Status": "Inlämnad"})
+                    save_bets(st.session_state.submitted_bets); st.success("Sparat!")
+            elif "Trio" in t_mode and ai_s:
+                top_avd = ai_s[0]["avd"]
+                act = [h for h in t_races[top_avd - 1]["horses"] if not h["scratched"]][:4]
+                if len(act) >= 4:
+                    lbl = f"Trio · {t_ctx['pool']} Avd {top_avd}: 1:a #{act[0]['nr']} / 2:a–3:e {[h['nr'] for h in act[1:4]]} (6 rader)"
+                    st.markdown(f"<div class='atg-card'><div class='atg-card-top'><span>TRIO · Avd {top_avd}</span><span>6 rader</span></div><div style='padding:10px;'>1:a: <strong>#{act[0]['nr']} {act[0]['namn']}</strong> · 2:a–3:e: <strong>{', '.join('#'+str(h['nr'])+' '+h['namn'] for h in act[1:4])}</strong></div></div>", unsafe_allow_html=True)
+                    if st.button("✅ Logga Trio", key="btn_es_trio"):
+                        st.session_state.submitted_bets.append({"Datum": datetime.now().strftime("%Y-%m-%d %H:%M"), "Spelform": lbl, "Typ": "Enskilt Trav", "Rader": 6, "Insats (kr)": float(t_kr), "Vinst (kr)": 0.0, "Status": "Inlämnad"})
+                        save_bets(st.session_state.submitted_bets); st.success("Sparat!")
+            elif "Tvilling" in t_mode:
+                avd_c = st.selectbox("Avdelning", [f"Avd {r['avd']} · {r['dist']}" for r in t_races], key="es_tv_avd")
+                idx_a = int(avd_c.split()[1]) - 1
+                act = [h for h in t_races[idx_a]["horses"] if not h["scratched"]][:3]
                 if len(act) >= 3:
-                    title_sp = "Komb (1:a × 2:a)" if "Komb" in t_bet_type else "Tvilling (A × A/B)"
-                    desc_sp = f"{title_sp} · {t_ctx['pool']} Avd {sel_avd_idx+1}: #{act[0]['nr']} {act[0]['namn']} × #{act[1]['nr']}, #{act[2]['nr']}"
-                    st.markdown(f"<div class='card'><strong>{title_sp} · Avd {sel_avd_idx+1}</strong><br>Utgång (A): <strong>#{act[0]['nr']} {act[0]['namn']}</strong> ({act[0]['ai_pct']:.0f}%) × <strong>#{act[1]['nr']} {act[1]['namn']}</strong>, <strong>#{act[2]['nr']} {act[2]['namn']}</strong> (2 rader)</div>", unsafe_allow_html=True)
-                    if st.button(f"✅ Logga {title_sp} ({t_stake} kr)", key="log_tv_komb"):
-                        st.session_state.submitted_bets.append({"Datum": datetime.now().strftime("%Y-%m-%d %H:%M"), "Spelform": desc_sp, "Typ": "Enskilt Trav", "Rader": 2, "Insats (kr)": float(t_stake), "Vinst (kr)": 0.0, "Status": "Inlämnad"})
-                        save_bets(st.session_state.submitted_bets)
-                        st.success("Sparat i Mina Spel & Resultat!")
-            elif "Trio" in t_bet_type and ai_sorted:
-                top_avd = ai_sorted[0]["avd"]
-                t_act = [h for h in t_races[top_avd - 1]["horses"] if not h["scratched"]]
-                if len(t_act) >= 4:
-                    desc_trio = f"Trio · {t_ctx['pool']} Avd {top_avd}: 1:a #{t_act[0]['nr']} / 2:a-3:e #{t_act[1]['nr']}, #{t_act[2]['nr']}, #{t_act[3]['nr']} (6 rader)"
-                    st.markdown(f"<div class='card'><strong>🏆 Högvärdes-Trio · Avd {top_avd}</strong><br>1:a: <strong>#{t_act[0]['nr']} {t_act[0]['namn']}</strong> × 2:a–3:e: <strong>#{t_act[1]['nr']}, #{t_act[2]['nr']}, #{t_act[3]['nr']}</strong> (6 rader)</div>", unsafe_allow_html=True)
-                    if st.button(f"✅ Logga Trio ({t_stake} kr)", key="log_trio_btn"):
-                        st.session_state.submitted_bets.append({"Datum": datetime.now().strftime("%Y-%m-%d %H:%M"), "Spelform": desc_trio, "Typ": "Enskilt Trav", "Rader": 6, "Insats (kr)": float(t_stake), "Vinst (kr)": 0.0, "Status": "Inlämnad"})
-                        save_bets(st.session_state.submitted_bets)
-                        st.success("Sparat i Mina Spel & Resultat!")
-            elif "DD/LD" in t_bet_type and len(t_races) >= 2:
-                r1 = [h for h in t_races[-2]["horses"] if not h["scratched"]]
-                r2 = [h for h in t_races[-1]["horses"] if not h["scratched"]]
-                if len(r1) >= 2 and len(r2) >= 2:
-                    desc_dd = f"DD/LD · {t_ctx['pool']}: #{r1[0]['nr']},#{r1[1]['nr']} × #{r2[0]['nr']},#{r2[1]['nr']} (4 rader)"
-                    st.markdown(f"<div class='card'><strong>🔥 DD/LD</strong><br>Avd {len(t_races)-1}: <strong>#{r1[0]['nr']} {r1[0]['namn']}</strong>, <strong>#{r1[1]['nr']} {r1[1]['namn']}</strong> × Avd {len(t_races)}: <strong>#{r2[0]['nr']} {r2[0]['namn']}</strong>, <strong>#{r2[1]['nr']} {r2[1]['namn']}</strong> (4 rader)</div>", unsafe_allow_html=True)
-                    if st.button(f"✅ Logga DD/LD ({t_stake} kr)", key="log_dd_btn"):
-                        st.session_state.submitted_bets.append({"Datum": datetime.now().strftime("%Y-%m-%d %H:%M"), "Spelform": desc_dd, "Typ": "Enskilt Trav", "Rader": 4, "Insats (kr)": float(t_stake), "Vinst (kr)": 0.0, "Status": "Inlämnad"})
-                        save_bets(st.session_state.submitted_bets)
-                        st.success("Sparat i Mina Spel & Resultat!")
-
-    with es_sport_col:
+                    lbl = f"Tvilling/Komb · {t_ctx['pool']} Avd {idx_a+1}: #{act[0]['nr']} × #{act[1]['nr']}, #{act[2]['nr']} (2 rader)"
+                    st.markdown(f"<div class='atg-card'><div class='atg-card-top'><span>TVILLING / KOMB · Avd {idx_a+1}</span><span>2 rader</span></div><div style='padding:10px;'>Utgång (A): <strong>#{act[0]['nr']} {act[0]['namn']}</strong> × <strong>#{act[1]['nr']} {act[1]['namn']}</strong>, <strong>#{act[2]['nr']} {act[2]['namn']}</strong></div></div>", unsafe_allow_html=True)
+                    if st.button("✅ Logga Tvilling/Komb", key="btn_es_tv"):
+                        st.session_state.submitted_bets.append({"Datum": datetime.now().strftime("%Y-%m-%d %H:%M"), "Spelform": lbl, "Typ": "Enskilt Trav", "Rader": 2, "Insats (kr)": float(t_kr), "Vinst (kr)": 0.0, "Status": "Inlämnad"})
+                        save_bets(st.session_state.submitted_bets); st.success("Sparat!")
+            elif ev_s:
+                for idx_v, it in enumerate(ev_s[:3], start=1):
+                    h = it["h"]
+                    lbl = f"Vinnare/Plats · {t_ctx['pool']} Avd {it['avd']}: #{h['nr']} {h['namn']} @ {h['odds']:.2f}"
+                    st.markdown(f"<div class='atg-card'><div class='atg-card-top'><span>VINNARE & PLATS · #{idx_v}</span><span>EV {h['ev']:+.1f}%</span></div><div style='padding:10px;'>Avd {it['avd']} <strong>#{h['nr']} {h['namn']}</strong> · Odds {h['odds']:.2f} · Chans {h['odds_prob']:.0f}%</div></div>", unsafe_allow_html=True)
+                    if st.button(f"✅ Logga #{h['nr']} {h['namn']}", key=f"btn_es_vp_{idx_v}"):
+                        st.session_state.submitted_bets.append({"Datum": datetime.now().strftime("%Y-%m-%d %H:%M"), "Spelform": lbl, "Typ": "Enskilt Trav", "Rader": 1, "Insats (kr)": float(t_kr), "Vinst (kr)": 0.0, "Status": "Inlämnad"})
+                        save_bets(st.session_state.submitted_bets); st.success("Sparat!")
+    with es_s:
         st.markdown("### ⚽ Enskilda Sportspel · EV+ & 1/4 Kelly")
         s_ctx = st.session_state.get("active_sport_analysis")
-        bankroll_es = st.number_input("Spelkassa för Kelly-beräkning (kr)", min_value=100, max_value=500000, value=5000, step=100, key="es_sport_bank")
+        bankroll_es = st.number_input("Spelkassa för 1/4 Kelly (kr)", min_value=100, max_value=500000, value=5000, step=100, key="es_sport_bank")
         if not s_ctx or not s_ctx.get("plan"):
-            st.info("Öppna fliken 'Stryktipset · Europatipset · Topptipset' först så hämtas kupongens EV+-drag in hit.")
+            st.info("Öppna Fotbollsfliken först så hämtas kupongens EV+-drag in hit automatiskt.")
         else:
             st.caption(f"Aktiv kupong: **{s_ctx['round']}**")
             top_ev_m = [m for m in sorted(s_ctx["plan"], key=lambda x: x["best_ev_val"], reverse=True) if m["best_ev_val"] >= 3][:4]
@@ -1036,92 +997,48 @@ with tabs[3]:
                     est_odds = round(max(1.65, m["min_odds"] * 1.15), 2)
                     true_p = min(0.85, (1.0 / est_odds) + (m["best_ev_val"] / 100.0))
                     kelly_kr = round(max(20.0, ((est_odds - 1.0) * true_p - (1.0 - true_p)) / (est_odds - 1.0) * 0.25 * bankroll_es), 0)
-                    st.markdown(f"<div class='card'><strong>#{idx_s} {m['nr']}. {m['match']}</strong> → Spel: <strong>{sign_pick}</strong> <span class='badge-green'>EV {m['best_ev_val']:+d}%</span><br>Est. marknadsodds: <strong>{est_odds:.2f}</strong> · Rekommenderad insats (1/4 Kelly): <strong>{kelly_kr:.0f} kr</strong><div class='comment-txt'>💬 {m['comment']}</div></div>", unsafe_allow_html=True)
+                    st.markdown(f"<div class='atg-card'><div class='atg-card-top'><span>#{idx_s} {m['nr']}. {m['match']} → Spel: {sign_pick}</span><span>EV {m['best_ev_val']:+d}%</span></div><div style='padding:10px;'>Est. odds: <strong>{est_odds:.2f}</strong> · Rekommenderad insats (1/4 Kelly): <strong>{kelly_kr:.0f} kr</strong><div class='comment-txt'>💬 {m['comment']}</div></div></div>", unsafe_allow_html=True)
                     if st.button(f"✅ Logga Singel {m['match']} ({sign_pick}) · {kelly_kr:.0f} kr", key=f"log_sp_ev_{idx_s}"):
                         st.session_state.submitted_bets.append({"Datum": datetime.now().strftime("%Y-%m-%d %H:%M"), "Spelform": f"Singel EV+: {m['match']} ({sign_pick}) @ {est_odds:.2f}", "Typ": "Enskilt Sport", "Rader": 1, "Insats (kr)": float(kelly_kr), "Vinst (kr)": 0.0, "Status": "Inlämnad"})
                         save_bets(st.session_state.submitted_bets)
                         st.success("Sparat i Mina Spel & Resultat!")
-with tabs[4]:
-    st.subheader("🏒 Daily 5 & Big 9 (Live ATG Sport-data + skärmdumpsstöd)")
-    st.caption("Kopplar mållinjen (Ö/U 2,5 i fotboll · Ö/U 5,5 i hockey) strikt till marknadens mållinjeodds kombinerat med EV+ och Empty Net-skydd.")
 
-    d_col1, d_col2 = st.columns([1.2, 1.0])
-    with d_col1:
-        pool_choice = st.radio("Välj spelform", ["Daily 5 Hockey", "Daily 5 Fotboll", "Big 9 Fotboll"], horizontal=True)
-    with d_col2:
-        d_budget = st.number_input("Max insats kr (radpris 1 kr)", min_value=10, max_value=5000, value=96, step=8)
-
-    sport_k = "hockey" if "Hockey" in pool_choice else "football"
-    m_cnt = 9 if "Big 9" in pool_choice else 5
-    pool_matches, is_kambi_live = fetch_atg_sport_pool(sport_k, m_cnt)
-    if is_kambi_live:
-        st.markdown("<span class='live-pill'>🟢 Live-odds & mållinjer hämtade från ATG Sport / Kambi</span>", unsafe_allow_html=True)
-    else:
-        st.markdown("<span class='fallback-pill'>🟡 Reservmall laddad (klistra in live-streck eller ladda upp skärmdump nedan)</span>", unsafe_allow_html=True)
-
-    for idx, m in enumerate(pool_matches, start=1):
-        ev1, ev2 = m["p1"] - m["s1"], m["p2"] - m["s2"]
-        fav_side = "1" if m["s1"] >= m["s2"] else "2"
-        fav_streck = max(m["s1"], m["s2"])
-        fav_ev = ev1 if fav_side == "1" else ev2
+if has_live_kambi:
+    with tabs[4]:
+        st.subheader("🏒 Daily 5 & Big 9 (100 % Live ATG Sport / Kambi)")
+        st.caption("Visar enbart riktiga live-matcher med mållinje Ö/U 2,5 (fotboll) och Ö/U 5,5 (hockey) samt Empty Net-skydd.")
+        avail_pools = []
+        if d5_hockey_live: avail_pools.append("Daily 5 Hockey")
+        if d5_foot_live: avail_pools.append("Daily 5 Fotboll")
+        if big9_live: avail_pools.append("Big 9 Fotboll")
+        pool_choice = st.radio("Välj spelform", avail_pools, horizontal=True)
+        pool_matches = d5_hockey_live if "Hockey" in pool_choice else (big9_live if "Big 9" in pool_choice else d5_foot_live)
+        sport_k = "hockey" if "Hockey" in pool_choice else "football"
         ou_line = "5,5" if sport_k == "hockey" else "2,5"
-        ou_pick = "Ö" if m["po"] >= 53 else ("U" if m["pu"] >= 55 and sport_k == "football" else "Ö + U")
 
-        if fav_streck >= 68 and fav_ev <= -8:
-            badge = f"<span class='badge-red'>🔴 FÄLL FAVORIT ({fav_side} {fav_streck}% streck / {fav_ev:+d}% EV)</span>"
-            rec_signs = f"{'2' if fav_side=='1' else '1'}Ö, {'2' if fav_side=='1' else '1'}U, XU"
-            comm = f"Överstreckad favorit ({fav_side}). Vi fäller och tar värdesidan med målskydd (Ö/U {ou_line})."
-        elif sport_k == "hockey":
-            badge = "<span class='badge-blue'>🏒 EMPTY NET-SKYDD</span>"
-            rec_signs = f"{fav_side}Ö, {fav_side}U" if abs(m["p1"] - m["p2"]) > 14 else "1Ö, 1U, 2Ö, 2U"
-            comm = f"Mållinje {ou_line}: {m['po']}% Ö / {m['pu']}% U på oddsen. Låser aldrig hockey enbart på Under."
-        else:
-            badge = "<span class='badge-green'>🟢 EV+ MÅLLINJE</span>"
-            rec_signs = f"{fav_side}{ou_pick}" if " + " not in ou_pick else f"{fav_side}Ö, {fav_side}U"
-            comm = f"Marknadsodds ger {m['po']}% Ö / {m['pu']}% U {ou_line}. Kombinerar starkaste tecken med EV+."
+        for idx, m in enumerate(pool_matches, start=1):
+            fav_side = "1" if m["p1"] >= m["p2"] else "2"
+            ou_pick = "Ö" if m["po"] >= 53 else ("U" if m["pu"] >= 55 and sport_k == "football" else "Ö + U")
+            if sport_k == "hockey":
+                rec_signs = f"{fav_side}Ö, {fav_side}U" if abs(m["p1"] - m["p2"]) > 14 else "1Ö, 1U, 2Ö, 2U"
+                comm = f"Mållinje {ou_line}: {m['po']}% Ö / {m['pu']}% U på oddsen. Empty Net-skydd aktiverat."
+            else:
+                rec_signs = f"{fav_side}{ou_pick}" if " + " not in ou_pick else f"{fav_side}Ö, {fav_side}U"
+                comm = f"Marknadsodds ger {m['po']}% Ö / {m['pu']}% U {ou_line}. Kombinerar starkaste tecken med mållinjevärde."
+            st.markdown(f"<div class='atg-card'><div class='atg-card-top'><span>{idx}. {m['match']} ({m['comp']})</span><span>[{rec_signs}]</span></div><div style='padding:10px;font-size:0.86rem;'>1X2 Odds: {m['o1']:.2f} / {m['ox']:.2f} / {m['o2']:.2f} · Ö/U {ou_line}: {m['ov']:.2f} / {m['un']:.2f} ({m['po']}%/{m['pu']}%)<div class='comment-txt'>💬 {comm}</div></div></div>", unsafe_allow_html=True)
 
-        st.markdown(
-            f"<div class='card'><div><strong>{idx}. {m['match']}</strong> ({m['comp']}) {badge}</div>"
-            f"<div style='font-size:0.86rem;margin-top:4px;'>1X2 Odds: {m['o1']:.2f} / {m['ox']:.2f} / {m['o2']:.2f} · "
-            f"Streck: {m['s1']}-{m['sx']}-{m['s2']}% · Ö/U {ou_line}: {m['ov']:.2f} / {m['un']:.2f} ({m['po']}%/{m['pu']}%) → "
-            f"<strong>Rekommenderat tecken: [{rec_signs}]</strong></div>"
-            f"<div class='comment-txt'>💬 {comm}</div></div>",
-            unsafe_allow_html=True
-        )
-
-    with st.expander("📋 Läs av ATG-urklipp eller skärmdump", expanded=False):
-        u_col1, u_col2 = st.columns(2)
-        with u_col1:
-            raw_paste = st.text_area("Klistra in rader från ATG (t.ex. 'NY Rangers - San Jose 74 14 12')", height=130)
-            if st.button("Tolka inklistrad text", key="parse_d5_paste"):
-                parsed_p = []
-                for i, ln in enumerate([x.strip() for x in raw_paste.splitlines() if x.strip()], start=1):
-                    nums = re.findall(r"\b\d{1,2}\b", ln)
-                    if len(nums) >= 3:
-                        p1, px, p2 = int(nums[-3]), int(nums[-2]), int(nums[-1])
-                        name = re.sub(r"\b\d{1,2}%?\b", "", ln).strip(" -|:")
-                        parsed_p.append({"Match": i, "Möte": name, "1-X-2": f"{p1}-{px}-{p2}%", "Varning": "⚠️ FÄLL" if max(p1, p2) >= 68 else "OK"})
-                if parsed_p:
-                    st.dataframe(pd.DataFrame(parsed_p), use_container_width=True, hide_index=True)
-        with u_col2:
-            up_img = st.file_uploader("Ladda upp skärmdump från ATG (PNG / JPG)", type=["png", "jpg", "jpeg"])
-            if up_img is not None:
-                st.image(up_img, caption="Uppladdad kupong (redo för manuell kontroll)", use_container_width=True)
-
-with tabs[5]:
+with tabs[-1]:
     st.subheader("📊 Mina Spel & Resultat (Endast markerade inlämningar loggas)")
     st.caption("Du kan omanalysera obegränsat i alla flikar utan att historiken fylls på. Endast kuponger där du klickar på 'Markera som inlämnad' sparas här.")
     if not st.session_state.submitted_bets:
-        st.info("Inga inlämnade spel loggade ännu. Klicka på '✅ Markera som inlämnad' under Trav, Sport eller Enskilda Spel.")
+        st.info("Inga inlämnade spel loggade ännu. Klicka på '✅ Markera som inlämnad' under Trav, Fotboll eller DD/LD & Enloppsspel.")
     else:
         edited_df = st.data_editor(pd.DataFrame(st.session_state.submitted_bets), use_container_width=True, num_rows="dynamic", key="bets_editor_main")
         st.session_state.submitted_bets = edited_df.to_dict("records")
         save_bets(st.session_state.submitted_bets)
-
         tot_insats = float(edited_df["Insats (kr)"].sum())
         tot_vinst = float(edited_df["Vinst (kr)"].sum())
         summa_netto = tot_vinst - tot_insats
-
         bm1, bm2, bm3 = st.columns(3)
         bm1.metric("Total Insats", f"{tot_insats:,.2f} kr")
         bm2.metric("Total Vinst", f"{tot_vinst:,.2f} kr")
