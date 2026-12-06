@@ -239,7 +239,7 @@ def fetch_atg_games(date_str):
     except Exception:
         base_dt = datetime.now()
 
-        atg_bases = ("https://atg.se", "https://atg.se")
+    atg_bases = ("https://atg.se", "https://atg.se")
 
     found_ids = []
     seen_ids = set()
