@@ -129,12 +129,50 @@ def make_session():
 
 @st.cache_resource
 def http_session():
-    return make_session()
+    session = make_session()
+    # Keep one browser-like session so homepage cookies are reused by every API call.
+    session.headers.update({
+        "Accept": "application/json",
+        "Accept-Language": "sv-SE,sv;q=0.9",
+        "Origin": "https://spela.svenskaspel.se",
+        "Referer": "https://spela.svenskaspel.se/",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+    })
+    return session
+
+
+def prime_svenska_session():
+    """GET the Svenska Spel homepage once per shared session to establish cookies."""
+    session = http_session()
+    if getattr(session, "_svenska_spel_primed", False):
+        return None
+    try:
+        response = session.get("https://spela.svenskaspel.se/", timeout=15, headers={
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "sv-SE,sv;q=0.9",
+            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        })
+        response.raise_for_status()
+        setattr(session, "_svenska_spel_primed", True)
+        return None
+    except Exception as exc:
+        # Continue with API calls even if the public homepage is temporarily unavailable.
+        setattr(session, "_svenska_spel_primed", True)
+        return f"Startsidesession kunde inte etableras: {type(exc).__name__}: {exc}"
 
 
 def get_json(url: str, params: dict | None = None, timeout: int = 12):
     try:
-        r = http_session().get(url, params=params, timeout=timeout, headers={"Accept":"application/json", "Accept-Language":"sv-SE,sv;q=0.9", "Origin":"https://spela.svenskaspel.se", "Referer":"https://spela.svenskaspel.se/", "User-Agent":"Mozilla/5.0"})
+        session = http_session()
+        if "api.spela.svenskaspel.se" in url:
+            prime_svenska_session()
+        r = session.get(url, params=params, timeout=timeout, headers={
+            "Accept":"application/json",
+            "Accept-Language":"sv-SE,sv;q=0.9",
+            "Origin":"https://spela.svenskaspel.se",
+            "Referer":"https://spela.svenskaspel.se/",
+            "User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        })
         r.raise_for_status()
         return r.json(), None
     except Exception as exc:
@@ -364,8 +402,11 @@ def build_trav_selections(race_analyses:list[list[dict]], budget_rows:int, max_s
 
 def render_trav_tab():
     st.markdown("### 🐎 Trav · ATG")
-    top=st.columns([1.55,1.0,1.0,1.15])
-    with top[0]: product=st.selectbox("Omgång / Streckspel",TRAV_FORMS,key="trav_form")
+    top=st.columns([1.45,1.0,1.0,1.2,1.0])
+    if "selected_date" not in st.session_state: st.session_state["selected_date"]=date.today()
+    with top[0]:
+        selected_day=st.date_input("Datum",key="selected_date")
+        product=st.selectbox("Omgång / Streckspel",TRAV_FORMS,key="trav_form")
     # budget sync values are displayed as the only two numeric controls in the top panel.
     row_price=TRAV_ROW_PRICES[product]
     if "trav_budget_stake" not in st.session_state: st.session_state["trav_budget_stake"]=192.0
@@ -373,8 +414,12 @@ def render_trav_tab():
     with top[1]: st.number_input("Insats (kr)",min_value=0.0,step=1.0,key="trav_budget_stake",on_change=lambda:st.session_state.update(trav_budget_rows=int(st.session_state.trav_budget_stake/row_price)))
     with top[2]: st.number_input("Antal rader",min_value=0,step=1,key="trav_budget_rows",on_change=lambda:st.session_state.update(trav_budget_stake=round(st.session_state.trav_budget_rows*row_price,2)))
     with top[3]: build_clicked=st.button("⚙ Bygg system (Omanalysera)",type="primary",key="trav_build",use_container_width=True)
+    with top[4]:
+        if st.button("↻ Uppdatera omgångar",key="trav_refresh_draws",use_container_width=True):
+            st.cache_data.clear(); st.rerun()
     budget=float(st.session_state["trav_budget_stake"]); target_rows=int(st.session_state["trav_budget_rows"])
-    day=date.fromisoformat(st.session_state.get("active_day",date.today().isoformat()))
+    day=selected_day if isinstance(selected_day,date) else date.fromisoformat(str(selected_day))
+    st.session_state["active_day"]=day.isoformat()
     with st.spinner("Hämtar ATG-kalender och startlistor …"):
         days,errors=atg_calendar_days(day.isoformat())
     if errors: st.warning("Vissa ATG-datum kunde inte hämtas: "+" | ".join(errors[:3]))
@@ -442,44 +487,178 @@ def render_trav_tab():
 
 
 # ------------------------------ football --------------------------------------
+def _dig_first(node: Any, keys: tuple[str, ...]):
+    if isinstance(node, dict):
+        for key in keys:
+            if key in node and node[key] not in (None, ""):
+                return node[key]
+        for value in node.values():
+            found = _dig_first(value, keys)
+            if found not in (None, ""):
+                return found
+    elif isinstance(node, list):
+        for value in node:
+            found = _dig_first(value, keys)
+            if found not in (None, ""):
+                return found
+    return None
+
+
+def _draw_date_value(draw: dict) -> str:
+    raw = _dig_first(draw, ("drawDate", "startTime", "closeTime", "stopTime", "drawStartTime", "date"))
+    if raw is None:
+        return ""
+    if isinstance(raw, (int, float)):
+        try:
+            # Svenska Spel date values may be milliseconds or seconds.
+            stamp = raw / 1000 if raw > 10_000_000_000 else raw
+            return datetime.fromtimestamp(stamp).date().isoformat()
+        except Exception:
+            return ""
+    value = clean(raw)
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00")).date().isoformat()
+    except Exception:
+        m = re.search(r"(20\d{2}-\d{2}-\d{2})", value)
+        return m.group(1) if m else ""
+
+
+def _draw_stop_label(draw: dict) -> str:
+    raw = _dig_first(draw, ("stopTime", "closeTime", "salesStopTime", "drawCloseTime", "startTime"))
+    if raw is None:
+        return ""
+    value = clean(raw)
+    try:
+        dt = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return dt.strftime("%H:%M")
+    except Exception:
+        m = re.search(r"T(\d{2}:\d{2})", value)
+        return m.group(1) if m else ""
+
+
+def _extract_draw_list(payload: Any) -> list[dict]:
+    if isinstance(payload, list):
+        return [x for x in payload if isinstance(x, dict)]
+    if not isinstance(payload, dict):
+        return []
+    for key in ("draws", "data", "drawList", "drawsList", "items"):
+        value = payload.get(key)
+        if isinstance(value, list):
+            return [x for x in value if isinstance(x, dict)]
+        if isinstance(value, dict):
+            nested = _extract_draw_list(value)
+            if nested:
+                return nested
+    if _dig_first(payload, ("drawNumber", "drawId")) is not None:
+        return [payload]
+    return []
+
+
+def _extract_events(payload: Any) -> list[dict]:
+    if not isinstance(payload, dict):
+        return []
+    for key in ("drawEvents", "events", "matches"):
+        value = payload.get(key)
+        if isinstance(value, list):
+            return [x for x in value if isinstance(x, dict)]
+        if isinstance(value, dict):
+            nested = value.get("drawEvents") or value.get("events") or value.get("items")
+            if isinstance(nested, list):
+                return [x for x in nested if isinstance(x, dict)]
+    # Some API responses wrap the draw object.
+    for key in ("draw", "data", "result"):
+        value = payload.get(key)
+        if isinstance(value, dict):
+            found = _extract_events(value)
+            if found:
+                return found
+    return []
+
+
+def _normalize_draw_matches(events: list[dict]) -> list[dict]:
+    matches=[]
+    for ev in events:
+        home=ev.get("homeTeam") or ev.get("home") or ev.get("team1") or {}
+        away=ev.get("awayTeam") or ev.get("away") or ev.get("team2") or {}
+        if isinstance(home,dict): home=home.get("name") or home.get("teamName") or home.get("displayName") or ""
+        if isinstance(away,dict): away=away.get("name") or away.get("teamName") or away.get("displayName") or ""
+        if not home or not away:
+            # A few draw-event schemas keep names in participants.
+            participants=ev.get("participants") or []
+            if len(participants)>=2:
+                home=home or (participants[0].get("name") if isinstance(participants[0],dict) else "")
+                away=away or (participants[1].get("name") if isinstance(participants[1],dict) else "")
+        if home and away:
+            matches.append({"home":clean(home),"away":clean(away),"odds":ev.get("odds") or {},"folk":ev.get("svenskaFolket") or ev.get("betDistribution") or {},"raw":ev})
+    return matches
+
+
 @st.cache_data(ttl=180, show_spinner=False)
 def fetch_svenska_spel_draws(product: str):
-    """Hämta samtliga tillgängliga omgångar. För Topptipset provas båda kända API-sluggarna."""
-    slugs = [product]
-    if product == "topptipset":
-        slugs = ["topptipset", "topptipsetfamily"]
-    errors=[]; collected=[]; used_url=""
-    for slug in slugs:
-        base=f"https://api.spela.svenskaspel.se/draw/1/{slug}/draws"
-        payload,err=get_json(base)
+    """Fetch every draw and its detail events using one cookie-bearing browser session."""
+    prime_error=prime_svenska_session()
+    slugs=[product]
+    if product=="topptipset":
+        slugs=["topptipset", "topptipsetfamily"]
+    errors=[]; collected=[]; used_urls=[]
+    list_urls=[f"https://api.spela.svenskaspel.se/draw/1/{slug}/draws" for slug in slugs]
+    # User-requested generic Topptipset fallback endpoint.
+    if product=="topptipset":
+        list_urls.append("https://api.spela.svenskaspel.se/draw/1/draws")
+    for list_url in list_urls:
+        payload,err=get_json(list_url,timeout=18)
         if err:
-            errors.append(f"{slug}: {err}"); continue
-        used_url=base
-        raw=payload.get("draws") or payload.get("data") or [] if isinstance(payload,dict) else []
-        if isinstance(raw,dict): raw=[raw]
-        if not raw and isinstance(payload,dict) and (payload.get("drawEvents") or payload.get("events")):
-            raw=[payload]
-        for draw in raw if isinstance(raw,list) else []:
-            if not isinstance(draw,dict): continue
-            number=draw.get("drawNumber") or draw.get("number") or draw.get("id")
-            events=draw.get("drawEvents") or draw.get("events") or []
-            if not events and number:
-                detail,detail_err=get_json(f"{base}/{number}")
-                if not detail_err and isinstance(detail,dict):
-                    events=detail.get("drawEvents") or detail.get("events") or []
-                    merged=dict(draw); merged.update({k:v for k,v in detail.items() if v is not None}); draw=merged
-            matches=[]
-            for ev in events if isinstance(events,list) else []:
-                if not isinstance(ev,dict): continue
-                home=ev.get("homeTeam") or ev.get("home") or {}; away=ev.get("awayTeam") or ev.get("away") or {}
-                if isinstance(home,dict): home=home.get("name") or home.get("teamName") or ""
-                if isinstance(away,dict): away=away.get("name") or away.get("teamName") or ""
-                if home and away:
-                    matches.append({"home":clean(home),"away":clean(away),"odds":ev.get("odds") or {},"folk":ev.get("svenskaFolket") or ev.get("betDistribution") or {},"raw":ev})
-            collected.append({"draw_number":str(number or ""),"draw_state":clean(draw.get("drawState") or draw.get("state") or "Okänd status"),"draw_date":clean(draw.get("drawDate") or draw.get("date") or draw.get("startTime") or draw.get("closeTime") or ""),"name":clean(draw.get("name") or draw.get("productName") or product),"matches":matches,"raw":draw})
-        if collected: break
-    collected.sort(key=lambda d:(not bool(d["draw_date"]),d["draw_date"],d["draw_number"]))
-    return collected, (" | ".join(errors) if errors and not collected else None), used_url
+            errors.append(f"{list_url.rsplit('/',2)[-2]}: {err}")
+            continue
+        used_urls.append(list_url)
+        draws=_extract_draw_list(payload)
+        # Generic /draw/1/draws may return several products; retain only matching product draws when tagged.
+        for draw in draws:
+            draw_no=_dig_first(draw,("drawNumber","number","id","drawId"))
+            if draw_no is None:
+                continue
+            draw_product=clean(_dig_first(draw,("productName","product","gameName","name")) or "")
+            if list_url.endswith("/draws") and list_url.endswith("/draw/1/draws") and draw_product:
+                if product not in draw_product.lower() and not (product=="topptipset" and "topptipset" in draw_product.lower()):
+                    continue
+            events=_extract_events(draw)
+            # Fetch the detail endpoint for every listed draw; prefer its full drawEvents payload.
+            detail_errors=[]
+            detail_slugs=[list_url.split("/draw/1/",1)[1].split("/draws",1)[0]]
+            if detail_slugs[0]=="draws":
+                detail_slugs=slugs
+            for detail_slug in detail_slugs:
+                detail_url=f"https://api.spela.svenskaspel.se/draw/1/{detail_slug}/draws/{draw_no}"
+                detail,detail_err=get_json(detail_url,timeout=18)
+                if detail_err:
+                    detail_errors.append(detail_err)
+                    continue
+                detail_events=_extract_events(detail)
+                if detail_events:
+                    events=detail_events
+                    merged=dict(draw); merged.update(detail if isinstance(detail,dict) else {})
+                    draw=merged
+                    break
+            matches=_normalize_draw_matches(events)
+            state=clean(_dig_first(draw,("drawState","state","status")) or "Okänd status")
+            date_value=_draw_date_value(draw)
+            stop=_draw_stop_label(draw)
+            name=clean(_dig_first(draw,("drawName","productName","name","gameName")) or product.title())
+            label=f"{name} · {date_value or 'Datum saknas'}"
+            if stop: label+=f" · Stopp {stop}"
+            label+=f" (#{draw_no})"
+            collected.append({"draw_number":str(draw_no),"draw_state":state,"draw_date":date_value,"stop_time":stop,"name":name,"label":label,"matches":matches,"raw":draw,"detail_error":"; ".join(detail_errors) if detail_errors else None})
+    # Deduplicate draws returned by both Topptipset endpoints.
+    unique={}
+    for draw in collected:
+        key=(draw["draw_number"],draw["draw_date"])
+        previous=unique.get(key)
+        if previous is None or len(draw["matches"])>len(previous["matches"]):
+            unique[key]=draw
+    collected=list(unique.values())
+    collected.sort(key=lambda d:(d["draw_date"] or "9999-99-99",d["stop_time"] or "99:99",d["draw_number"]))
+    error=None if collected else " | ".join(errors) if errors else (prime_error or "API:t returnerade inga omgångar.")
+    return collected,error,"; ".join(used_urls)
 
 
 def fetch_svenska_spel(product: str):
@@ -487,6 +666,16 @@ def fetch_svenska_spel(product: str):
     for draw in draws:
         if draw["matches"]: return draw["matches"],None,url
     return [],err,url
+
+
+@st.cache_data(ttl=180, show_spinner=False)
+def fetch_espn_scoreboard(sport: str = "football", league: str = "eng.1"):
+    """Read ESPN's public scoreboard JSON; failures never block the coupon."""
+    if sport == "hockey":
+        url = "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard"
+    else:
+        url = f"https://site.api.espn.com/apis/site/v2/sports/soccer/{league}/scoreboard"
+    return get_json(url, {"limit": 100}, timeout=10)
 
 
 @st.cache_data(ttl=180,show_spinner=False)
@@ -498,43 +687,112 @@ def load_form_csv(country_code: str, league_code: str, season: str):
     except Exception as exc:return pd.DataFrame(),f"CSV-fel: {exc}",url
 
 
-def form_probs(df: pd.DataFrame,home: str,away: str):
-    if df.empty or not {"HomeTeam","AwayTeam","FTHG","FTAG"}.issubset(df.columns):return (.43,.27,.30,"Historisk lagform saknas; neutral grundprofil används.")
-    played=df.dropna(subset=["FTHG","FTAG"])
-    def points(team):
-        rows=played[(played.HomeTeam==team)|(played.AwayTeam==team)].tail(8);vals=[]
-        for _,r in rows.iterrows():
-            gf,ga=(r.FTHG,r.FTAG) if r.HomeTeam==team else (r.FTAG,r.FTHG)
-            vals.append(3 if gf>ga else 1 if gf==ga else 0)
-        return float(np.mean(vals)) if vals else 1.0
-    delta=max(-.12,min(.12,(points(home)-points(away))*.035))
-    p=norm_probs([.43+delta,.27-delta*.15,.30-delta*.85])
-    return (*map(float,p),f"Senaste tillgängliga lagresultat: {home} {points(home):.2f} poäng/match, {away} {points(away):.2f}.")
+def _poisson_pmf(lam: float, maximum: int = 9) -> np.ndarray:
+    lam = max(0.05, min(float(lam), 5.5))
+    vals = [math.exp(-lam)]
+    for k in range(1, maximum + 1):
+        vals.append(vals[-1] * lam / k)
+    arr = np.asarray(vals, dtype=float)
+    return arr / arr.sum()
 
 
-def parse_triplet(obj: Any, keys: tuple[str,...]):
-    if not isinstance(obj,dict):return None
-    vals=[]
-    for k in keys:
-        vals.append(sf(obj.get(k),-1))
-    return tuple(vals) if all(x>=0 for x in vals) else None
+def dixon_coles_tau(x: int, y: int, lam_home: float, lam_away: float, rho: float = -0.08) -> float:
+    """Low-score Dixon-Coles correction; conservative rho until fitted data exists."""
+    if x == 0 and y == 0:
+        return max(0.01, 1 - lam_home * lam_away * rho)
+    if x == 0 and y == 1:
+        return max(0.01, 1 + lam_home * rho)
+    if x == 1 and y == 0:
+        return max(0.01, 1 + lam_away * rho)
+    if x == 1 and y == 1:
+        return max(0.01, 1 - rho)
+    return 1.0
 
 
-def match_analysis(match: dict,df:pd.DataFrame):
-    home,away=match["home"],match["away"]
-    form=form_probs(df,home,away)
-    oddsobj=match.get("odds") or {}
-    odds=parse_triplet(oddsobj,("one","x","two")) or parse_triplet(oddsobj,("1","X","2")) or (0,0,0)
-    market=norm_probs([1/x if x>1 else p for x,p in zip(odds,(.43,.27,.30))])
-    blended=norm_probs(np.exp(.6*np.log(norm_probs(form[:3]))+.4*np.log(market)))
-    pct=exact_percentages(blended)
-    folkobj=match.get("folk") or {}
-    folk=parse_triplet(folkobj,("one","x","two")) or parse_triplet(folkobj,("1","X","2"))
-    if folk is None:folk=tuple(exact_percentages(market))
-    else:folk=tuple(exact_percentages(folk))
-    ev=[(blended[i]*odds[i]-1)*100 if odds[i]>1 else 0 for i in range(3)]
-    statuses=[badge_for(x)[0] for x in ev]
-    return {"prob":blended,"pct":pct,"folk":folk,"odds":odds,"ev":ev,"statuses":statuses,"comment":form[3]}
+def dixon_coles_probs(df: pd.DataFrame, home: str, away: str) -> tuple[np.ndarray, str, tuple[float, float]]:
+    """Estimate goal rates from available Football-Data results and calculate 1X2."""
+    required = {"HomeTeam", "AwayTeam", "FTHG", "FTAG"}
+    if df.empty or not required.issubset(df.columns):
+        return np.array([.43, .27, .30]), "Resultatdata saknas; neutral 1X2-profil används.", (1.35, 1.15)
+    played = df.dropna(subset=["FTHG", "FTAG"]).copy()
+    if played.empty:
+        return np.array([.43, .27, .30]), "Inga färdiga matcher i resultatfilen; neutral profil används.", (1.35, 1.15)
+    for col in ("FTHG", "FTAG"):
+        played[col] = pd.to_numeric(played[col], errors="coerce")
+    played = played.dropna(subset=["FTHG", "FTAG"])
+    if played.empty:
+        return np.array([.43, .27, .30]), "Målkolumnerna saknar användbara värden.", (1.35, 1.15)
+    league_home = max(.2, float(played.FTHG.mean()))
+    league_away = max(.2, float(played.FTAG.mean()))
+
+    def team_rates(team: str):
+        home_rows = played[played.HomeTeam.astype(str).str.casefold() == team.casefold()].tail(10)
+        away_rows = played[played.AwayTeam.astype(str).str.casefold() == team.casefold()].tail(10)
+        scored, conceded = [], []
+        for _, row in home_rows.iterrows():
+            scored.append(float(row.FTHG)); conceded.append(float(row.FTAG))
+        for _, row in away_rows.iterrows():
+            scored.append(float(row.FTAG)); conceded.append(float(row.FTHG))
+        if not scored:
+            return league_home * .75 + league_away * .25, league_away * .75 + league_home * .25
+        return float(np.mean(scored)), float(np.mean(conceded))
+
+    h_for, h_against = team_rates(home)
+    a_for, a_against = team_rates(away)
+    lam_h = max(.25, min(4.0, .55 * h_for + .45 * (league_home * a_against / max(.2, league_away))))
+    lam_a = max(.20, min(3.8, .55 * a_for + .45 * (league_away * h_against / max(.2, league_home))))
+    ph, pa = _poisson_pmf(lam_h), _poisson_pmf(lam_a)
+    matrix = np.outer(ph, pa)
+    for x in range(2):
+        for y in range(2):
+            matrix[x, y] *= dixon_coles_tau(x, y, lam_h, lam_a)
+    matrix /= matrix.sum()
+    p_home = float(np.tril(matrix, -1).sum())
+    p_draw = float(np.trace(matrix))
+    p_away = float(np.triu(matrix, 1).sum())
+    probs = norm_probs([p_home, p_draw, p_away])
+    note = f"Dixon–Coles: λ hemma {lam_h:.2f}, λ borta {lam_a:.2f}; senaste tillgängliga resultat i Football-Data."
+    return probs, note, (lam_h, lam_a)
+
+
+def form_probs(df: pd.DataFrame, home: str, away: str):
+    probs, note, _ = dixon_coles_probs(df, home, away)
+    return (*map(float, probs), note)
+
+
+def match_analysis(match: dict, df: pd.DataFrame):
+    home, away = match["home"], match["away"]
+    model_probs, comment, lambdas = dixon_coles_probs(df, home, away)
+    oddsobj = match.get("odds") or {}
+    odds = parse_triplet(oddsobj, ("one", "x", "two")) or parse_triplet(oddsobj, ("1", "X", "2")) or (0, 0, 0)
+    folkobj = match.get("folk") or {}
+    folk = parse_triplet(folkobj, ("one", "x", "two")) or parse_triplet(folkobj, ("1", "X", "2"))
+    if all(x > 1 for x in odds):
+        market_probs = norm_probs([1 / x for x in odds])
+    elif folk:
+        market_probs = norm_probs(folk)
+    else:
+        market_probs = model_probs.copy()
+    # 70% independent football model / 30% market consensus.
+    blended = norm_probs(np.exp(.70 * np.log(np.maximum(model_probs, 1e-9)) + .30 * np.log(np.maximum(market_probs, 1e-9))))
+    pct = exact_percentages(blended)
+    if folk is None:
+        folk_pct = tuple(exact_percentages(market_probs))
+    else:
+        folk_pct = tuple(exact_percentages(folk))
+    # EV from bookmaker odds where present; otherwise value is measured against pool share.
+    ev_odds = [(blended[i] * odds[i] - 1) * 100 if odds[i] > 1 else 0.0 for i in range(3)]
+    value_vs_folk = [(blended[i] / max(folk_pct[i] / 100, .001) - 1) * 100 for i in range(3)]
+    overbet = [folk_pct[i] >= 70 and (folk_pct[i] / 100 - blended[i]) >= .08 for i in range(3)]
+    statuses = []
+    for i in range(3):
+        if overbet[i]: statuses.append("🔴 FÄLL")
+        elif value_vs_folk[i] >= 5: statuses.append("🟢 EV+")
+        else: statuses.append("🟡 VARNING")
+    return {"prob": blended, "model_prob": model_probs, "market_prob": market_probs,
+            "pct": pct, "folk": folk_pct, "odds": odds, "ev": ev_odds,
+            "value_vs_folk": value_vs_folk, "overbet": overbet,
+            "statuses": statuses, "comment": comment, "lambdas": lambdas}
 
 
 def combos(selection: str):return list(selection)
@@ -596,10 +854,13 @@ def export_rows(rows,product):
 def render_match_row(i:int,match:dict,analysis:dict,selection:str,model:str,u_sign:str|None=None):
     pct=analysis["pct"];folk=analysis["folk"]
     # status represents the strongest selected outcome, with overbet favorite felling prioritized.
-    selected_ev=[analysis["ev"]["1X2".index(s)] for s in selection]
-    max_ev=max(selected_ev) if selected_ev else -100
-    status,badge=badge_for(max_ev)
-    if max_ev<=-10:status,badge="🔴 FÄLL","badge-red"
+    selected_idx=["1X2".index(s) for s in selection]
+    if any(analysis.get("overbet", [False]*3)[j] for j in selected_idx):
+        status,badge="🔴 FÄLL","badge-red"
+    elif selected_idx and max(analysis.get("value_vs_folk", [0,0,0])[j] for j in selected_idx)>=5:
+        status,badge="🟢 EV+","badge-green"
+    else:
+        status,badge="🟡 VARNING","badge-yellow"
     st.markdown(f'''<div class="match-card"><div class="match-title">{i+1}. {match['home']} – {match['away']} &nbsp; <span class="{badge}">{status}</span></div><div class="muted">AI: {pct[0]}-{pct[1]}-{pct[2]}% &nbsp; · &nbsp; Streck: {folk[0]}-{folk[1]}-{folk[2]}%'''+(f" &nbsp; · &nbsp; AI-fördelning: 1={pct[0]}% | X={pct[1]}% | 2={pct[2]}%" if model=="Reducera Fritt 1/X/2 %" else "")+"</div></div>",unsafe_allow_html=True)
     cols=st.columns(7)
     for j,s in enumerate(["1","X","2"]):
@@ -634,55 +895,105 @@ def build_official_family_rows(name:str,selections:list[str],analyses:list[dict]
 
 def render_football_tab():
     st.markdown("### ⚽ Fotboll · Svenska Spel")
-    product_name=st.selectbox("Omgång",list(FOOTBALL_PRODUCTS),key="fb_product")
-    product=FOOTBALL_PRODUCTS[product_name]
+    if "selected_date" not in st.session_state:
+        st.session_state["selected_date"]=date.today()
+    model_options=["Standard (Valfri budget)","Jokersystemet 4-6-3 (192 rader)","Reducera Fritt 1/X/2 % (192 rader)","Topptipset Reducerat (16 rader)","Matematiskt system"]+list(R_SYSTEMS)+list(U_SYSTEMS)
+    if "fb_budget_stake" not in st.session_state: st.session_state["fb_budget_stake"]=192.0
+    if "fb_budget_rows" not in st.session_state: st.session_state["fb_budget_rows"]=192
+
+    # Fetch before rendering the controls, but never let an empty response hide the panel.
+    selected_day=st.session_state["selected_date"]
+    product_name=st.session_state.get("fb_product","Stryktipset")
+    product=FOOTBALL_PRODUCTS.get(product_name,"stryktipset")
     draws,error,source=fetch_svenska_spel_draws(product)
-    if error: st.warning("Svenska Spels live-data kunde inte hämtas: "+error)
     available=[d for d in draws if d.get("matches")]
-    if not available:
-        st.info("Ingen omgång med matcher kunde hämtas från Svenska Spel just nu. För Topptipset provas både topptipset och topptipsetfamily.")
+    day_string=selected_day.isoformat() if isinstance(selected_day,date) else str(selected_day)
+    day_draws=[d for d in available if not d.get("draw_date") or d.get("draw_date")==day_string]
+    # Keep the selected date's draws first; if API dates are unavailable, don't silently discard them.
+    visible_draws=day_draws
+    if not visible_draws and any(not d.get("draw_date") for d in available):
+        visible_draws=[d for d in available if not d.get("draw_date")]
+
+    top=st.columns([1.0,1.05,1.75,1.65,0.9,0.9,1.2])
+    with top[0]:
+        st.date_input("Datum",key="selected_date")
+    with top[1]:
+        product_name=st.selectbox("Spel",list(FOOTBALL_PRODUCTS),index=list(FOOTBALL_PRODUCTS).index(product_name),key="fb_product")
+    # Product may have changed through the widget during this rerun; reload the matching cached data.
+    product=FOOTBALL_PRODUCTS[product_name]
+    if product != st.session_state.get("_fb_last_product"):
+        draws,error,source=fetch_svenska_spel_draws(product)
+        available=[d for d in draws if d.get("matches")]
+        selected_day=st.session_state["selected_date"]
+        day_string=selected_day.isoformat() if isinstance(selected_day,date) else str(selected_day)
+        day_draws=[d for d in available if not d.get("draw_date") or d.get("draw_date")==day_string]
+        visible_draws=day_draws or [d for d in available if not d.get("draw_date")]
+        st.session_state["_fb_last_product"]=product
+    with top[2]:
+        if visible_draws:
+            draw_options=list(range(len(visible_draws)))
+            draw_index=st.selectbox("Omgång",draw_options,format_func=lambda i:visible_draws[i].get("label") or f"{visible_draws[i]['draw_date']} (#{visible_draws[i]['draw_number']})",key=f"fb_draw_select_{product}_{day_string}")
+            draw=visible_draws[draw_index]
+        else:
+            st.selectbox("Omgång",["Ingen omgång hittades"],disabled=True,key=f"fb_draw_empty_{product}_{day_string}")
+            draw=None
+    with top[3]:
+        model=st.selectbox("Spelsätt",model_options,index=0,key="fb_system_model")
+    with top[4]:
+        st.number_input("Insats (kr)",min_value=0.0,step=1.0,key="fb_budget_stake",on_change=lambda:st.session_state.update(fb_budget_rows=int(st.session_state.fb_budget_stake/FOOTBALL_ROW_PRICE)))
+    with top[5]:
+        st.number_input("Antal rader",min_value=0,step=1,key="fb_budget_rows",on_change=lambda:st.session_state.update(fb_budget_stake=round(st.session_state.fb_budget_rows*FOOTBALL_ROW_PRICE,2)))
+    with top[6]:
+        build_clicked=st.button("⚙ Bygg system",type="primary",key="fb_build",use_container_width=True)
+        if st.button("↻ Uppdatera omgångar",key="fb_refresh_draws",use_container_width=True):
+            st.cache_data.clear()
+            try:
+                setattr(http_session(),"_svenska_spel_primed",False)
+            except Exception:
+                pass
+            st.rerun()
+
+    if error:
+        st.warning("Svenska Spels live-data kunde inte hämtas: "+str(error))
+    if source:
+        st.caption("Källa: Svenska Spels draw-API · gemensam cookiebärande session.")
+    budget=float(st.session_state["fb_budget_stake"]); target_rows=int(st.session_state["fb_budget_rows"])
+    if draw is None:
+        col_left,col_right=st.columns([2.25,1.05])
+        with col_left:
+            st.markdown(f'<div class="svs-hdr">{product_name} · {day_string}</div>',unsafe_allow_html=True)
+            st.info("Ingen omgång med matcher kunde hämtas för valt datum. Toppanelen och Spelsätt-menyn är fortfarande tillgängliga. Använd ↻ Uppdatera omgångar för ett nytt försök.")
+        with col_right:
+            st.markdown('<div class="receipt-box"><div class="receipt-hdr">🧾 SPELKVITTO · SYSTEMKUPONG FÖR OMBUD</div></div>',unsafe_allow_html=True)
+            st.markdown('<div class="kpi-card"><b>ANTAL RADER</b><h3>0</h3></div><div class="kpi-card"><b>TOTAL INSATS</b><h3>0.00 kr</h3></div><div class="kpi-card"><b>VINSTGARANTI</b><h3>Ej garanterad</h3></div>',unsafe_allow_html=True)
         return
-    draw_i=st.selectbox("Välj omgång",range(len(available)),format_func=lambda i:f'{available[i]["draw_date"] or "Datum saknas"} · {available[i]["draw_number"] or "Omgång"} · {available[i]["draw_state"]}',key=f"fb_draw_{product}")
-    draw=available[draw_i]; matches=draw["matches"]
-    # Football-data lagform; network errors are non-fatal.
+
+    matches=draw["matches"]
     country="England"; codes={"Sverige":("S","SE"),"England":("E","E0"),"Tyskland":("D","D1"),"Spanien":("SP","SP1"),"Italien":("I","I1"),"Frankrike":("F","F1")}
     season_start=date.today().year if date.today().month>=7 else date.today().year-1
     season=f"{season_start%100:02d}{(season_start+1)%100:02d}"
     df,csv_error,csv_url=load_form_csv(*codes[country],season)
     if csv_error: st.caption("Lagformsdata: neutral grundprofil används där data saknas.")
     analyses=[match_analysis(m,df) for m in matches]
-    model_options=["Standard (Valfri budget)","Jokersystemet 4-6-3 (192 rader)","Reducera Fritt 1/X/2 % (192 rader)","Topptipset Reducerat (16 rader)","Matematiskt system"]+list(R_SYSTEMS)+list(U_SYSTEMS)
-    if "fb_budget_stake" not in st.session_state: st.session_state["fb_budget_stake"]=192.0
-    if "fb_budget_rows" not in st.session_state: st.session_state["fb_budget_rows"]=192
-    top=st.columns([1.45,1.7,1.0,1.0,1.2])
-    with top[0]: st.caption(f"Omgång: {draw['draw_number'] or draw['draw_date'] or product_name}")
-    with top[1]: model=st.selectbox("Spelsätt",model_options,index=0,key="fb_system_model")
-    with top[2]: st.number_input("Insats (kr)",min_value=0.0,step=1.0,key="fb_budget_stake",on_change=lambda:st.session_state.update(fb_budget_rows=int(st.session_state.fb_budget_stake/FOOTBALL_ROW_PRICE)))
-    with top[3]: st.number_input("Antal rader",min_value=0,step=1,key="fb_budget_rows",on_change=lambda:st.session_state.update(fb_budget_stake=round(st.session_state.fb_budget_rows*FOOTBALL_ROW_PRICE,2)))
-    with top[4]: build_clicked=st.button("⚙ Bygg system",type="primary",key="fb_build",use_container_width=True)
-    budget=float(st.session_state["fb_budget_stake"]); target_rows=int(st.session_state["fb_budget_rows"])
     default_selections=( ["1","1X","1X2","1X2","1","1X2","1X2","1X2"] if product_name=="Topptipset" and len(matches)==8 else ["1X2"]*4+["1X"]*6+["1"]*3 )
     selections=[]
     for i,(m,a) in enumerate(zip(matches,analyses)):
-        key=f"fb_selection_{i}"
+        key=f"fb_selection_{product}_{draw['draw_number']}_{i}"
         if key not in st.session_state: st.session_state[key]=default_selections[i] if i<len(default_selections) else "1X2"
-        sel=st.session_state[key]
-        u_sign=max(sel,key=lambda x:a["prob"]["1X2".index(x)])
-        selections.append(sel)
+        selections.append(st.session_state[key])
     if build_clicked:
         st.session_state["fb_last_build_token"]=datetime.now().isoformat()
-    # The model outputs are stored for the DD/LD and single-bet tab.
     st.session_state["active_sport_analysis"]={"product":product_name,"draw":draw,"matches":matches,"analyses":analyses,"selections":selections,"model":model}
+
     col_left,col_right=st.columns([2.25,1.05])
     with col_left:
-        st.markdown(f'<div class="svs-hdr">{product_name} · {draw["draw_date"] or draw["draw_number"] or "Aktuell omgång"}</div>',unsafe_allow_html=True)
+        st.markdown(f'<div class="svs-hdr">{product_name} · {draw["label"]}</div>',unsafe_allow_html=True)
         for i,(m,a) in enumerate(zip(matches,analyses)):
-            sel=st.session_state[f"fb_selection_{i}"]
+            key=f"fb_selection_{product}_{draw['draw_number']}_{i}"
+            sel=st.session_state[key]
             u_sign=max(sel,key=lambda x:a["prob"]["1X2".index(x)]) if sel else None
             chosen_ev=[a["ev"]["1X2".index(x)] for x in sel]
-            best_ev=max(chosen_ev) if chosen_ev else -100
-            badge_text,badge_class=badge_for(best_ev)
-            u_sign=max(sel,key=lambda x:a["prob"]["1X2".index(x)]) if sel else None
+            badge_text,badge_class=badge_for(max(chosen_ev) if chosen_ev else -100)
             pills=[]
             for sign,j in (("1",0),("X",1),("2",2)):
                 cls="sign-u" if model.startswith("U-") and sign==u_sign else "sign-on" if sign in sel else "sign-off"
@@ -694,11 +1005,12 @@ def render_football_tab():
                 with bcols[j]:
                     selected_sign=sign in sel
                     label=sign+(" (U)" if model.startswith("U-") and u_sign==sign else "")
-                    if st.button(label,key=f"fb_{i}_{sign}",type="primary" if selected_sign else "secondary",use_container_width=True):
+                    if st.button(label,key=f"fb_button_{product}_{draw['draw_number']}_{i}_{sign}",type="primary" if selected_sign else "secondary",use_container_width=True):
                         new=sel if selected_sign else sel+sign
                         if selected_sign and len(sel)>1: new=sel.replace(sign,"")
-                        st.session_state[f"fb_selection_{i}"]=new; st.rerun()
-    selections=[st.session_state[f"fb_selection_{i}"] for i in range(len(matches))]
+                        st.session_state[key]=new; st.rerun()
+
+    selections=[st.session_state[f"fb_selection_{product}_{draw['draw_number']}_{i}"] for i in range(len(matches))]
     u_signs=u_key_for_selections(selections,analyses)
     rows=[]; system_note=""; u_key=None
     try:
@@ -727,6 +1039,7 @@ def render_football_tab():
         if model.startswith("U-") and u_key is None: u_key=u_signs
     except Exception as exc:
         st.error(f"Systemet kunde inte byggas: {exc}"); rows=[]
+
     with col_right:
         row_count=len(rows); actual_stake=row_count*FOOTBALL_ROW_PRICE
         guarantee=(R_SYSTEMS.get(model) or U_SYSTEMS.get(model) or (0,0,0,"Ej garanterad"))[3]
@@ -734,7 +1047,7 @@ def render_football_tab():
         st.markdown(f'<div class="kpi-card"><b>ANTAL RADER</b><h3>{row_count:,}</h3></div><div class="kpi-card"><b>TOTAL INSATS</b><h3>{actual_stake:.2f} kr</h3></div><div class="kpi-card"><b>VINSTGARANTI</b><h3>{guarantee}</h3></div>',unsafe_allow_html=True)
         u_lines="\n".join(f'{i+1}: {selections[i]} (U: {u_key[i] if u_key else u_signs[i]})' for i in range(len(selections))) if model.startswith("U-") else ""
         pct_lines="\n".join(f'{i+1}. {m["home"]} – {m["away"]}: 1={a["pct"][0]}% | X={a["pct"][1]}% | 2={a["pct"][2]}%' for i,(m,a) in enumerate(zip(matches,analyses))) if model.startswith("Reducera Fritt") else ""
-        summary=f"SYSTEMKUPONG FÖR OMBUD\n{product_name} · {model}\n{row_count} rader · {actual_stake:.2f} kr\n{system_note}\n"
+        summary=f"SYSTEMKUPONG FÖR OMBUD\n{product_name} · {draw['label']} · {model}\n{row_count} rader · {actual_stake:.2f} kr\n{system_note}\n"
         if u_lines: summary+="\nU-TECKEN\n"+u_lines+"\n"
         if pct_lines: summary+="\nAI-PROCENTFÖRDELNING\n"+pct_lines+"\n"
         summary+="\nKUPONGRADER\n"+"\n".join(",".join(r) for r in rows[:500])
@@ -743,7 +1056,7 @@ def render_football_tab():
         with st.popover("▣ Kopiera till ombud / Tillsammans",use_container_width=True): st.text_area("Kopierbar ombudstext",summary,height=220,key="fb_receipt_copy")
         st.download_button("↓ Spara .txt",export_rows(rows,product_name).encode("utf-8"),file_name=f"{product}_spel-ai-pro.txt",mime="text/plain",use_container_width=True,disabled=not rows)
         if st.button("✅ Markera som inlämnad",key="fb_submit",use_container_width=True,disabled=not rows):
-            submit_bet("Fotboll",product_name,actual_stake,row_count,summary,{"model":model,"u_key":u_key,"rows":row_count}); st.success("Fotbollskupongen sparad i submitted_bets.json.")
+            submit_bet("Fotboll",product_name,actual_stake,row_count,summary,{"model":model,"u_key":u_key,"rows":row_count,"draw_number":draw["draw_number"]}); st.success("Fotbollskupongen sparad i submitted_bets.json.")
         st.caption(system_note)
 
 
@@ -774,10 +1087,21 @@ def parse_kambi(payload:Any,sport_label:str):
     return out
 
 
+def empty_net_adjusted_total(base_expected_goals: float, trailing_empty_net_factor: float = 0.12) -> float:
+    """Simple late-game total-goals uplift for hockey totals; scenario assumption, not live model fit."""
+    return max(0.0, float(base_expected_goals)) * (1.0 + max(0.0, float(trailing_empty_net_factor)))
+
+
 def render_daily_big_tab():
     st.markdown("### 🏒⚽ Daily 5 & Big 9 · Kambi")
     sport=st.radio("Sport",["Fotboll","Hockey"],horizontal=True,key="kambi_sport")
     slug="football" if sport=="Fotboll" else "ice_hockey"
+    if sport == "Hockey":
+        espn_hockey, espn_hockey_error = fetch_espn_scoreboard("hockey")
+        if espn_hockey_error:
+            st.caption("ESPN NHL-data ej tillgänglig just nu; Kambi-hämtningen fortsätter ändå.")
+        else:
+            st.caption("ESPN NHL scoreboard ansluten som kompletterande hockeykontext. Empty-net-justering är en separat scenariofaktor.")
     payload,error=fetch_kambi(slug)
     if error:st.warning("Kambi-utbudet kunde inte hämtas: "+error)
     matches=parse_kambi(payload,sport) if payload else []
@@ -866,7 +1190,8 @@ def render_results_tab():
 # ------------------------------ calendar --------------------------------------
 def render_calendar_tab():
     st.markdown("### 🗓️ Tävlingskalender")
-    chosen=st.date_input("Startdatum",value=date.today(),key="active_day_picker")
+    if "selected_date" not in st.session_state: st.session_state["selected_date"]=date.today()
+    chosen=st.date_input("Datum",key="selected_date")
     st.session_state["active_day"]=chosen.isoformat()
     days,errors=atg_calendar_days(chosen.isoformat())
     if errors:st.warning("Kalenderfel: "+" | ".join(errors[:3]))
@@ -884,9 +1209,13 @@ def main():
     with refresh_col:
         if st.button("↻ Uppdatera live-data", key="global_refresh"):
             st.cache_data.clear()
+            try:
+                setattr(http_session(), "_svenska_spel_primed", False)
+            except Exception:
+                pass
             st.rerun()
     with status_col:
-        st.caption("Automatisk datahämtning · ATG · Svenska Spel · Kambi · Football-data.co.uk")
+        st.caption("Automatisk datahämtning · ATG · Svenska Spel · Kambi · Football-Data · Dixon–Coles")
     tabs = st.tabs([
         "📅 Tävlingskalender",
         "🐎 Trav | V85 · V75 · V86 · GS75 · V64 · V5 · V4",
