@@ -148,10 +148,7 @@ def _build_session(use_proxy: bool = False):
             session.proxies = {"http": proxy, "https": proxy}
     session.headers.update({
         "Accept": "application/json",
-        "Accept-Language": "sv-SE,sv;q=0.9",
-        "Origin": "https://spela.svenskaspel.se",
-        "Referer": "https://spela.svenskaspel.se/",
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
     })
     return session
 
@@ -198,37 +195,31 @@ def request_with_fallback(url: str, *, params=None, timeout=12, headers=None, al
         # A paid/blocked proxy must never take down the app; retry immediately without it.
         return direct_session().get(url, params=params, timeout=timeout, headers=hdrs)
 
-def prime_svenska_session():
-    """GET the Svenska Spel homepage once per shared session to establish cookies."""
-    session = http_session()
-    if getattr(session, "_svenska_spel_primed", False):
-        return None
-    try:
-        response = request_with_fallback("https://spela.svenskaspel.se/", timeout=15, headers={
-            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "sv-SE,sv;q=0.9",
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        })
-        response.raise_for_status()
-        setattr(session, "_svenska_spel_primed", True)
-        return None
-    except Exception as exc:
-        # Continue with API calls even if the public homepage is temporarily unavailable.
-        setattr(session, "_svenska_spel_primed", True)
-        return f"Startsidesession kunde inte etableras: {type(exc).__name__}: {exc}"
+SVENSKA_API_HEADERS = {
+    "Accept": "application/json",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+}
 
+def svenska_spel_get(url: str):
+    """Call Svenska Spel's API directly, without homepage cookies or browser-origin headers."""
+    if curl_requests is not None:
+        try:
+            return curl_requests.get(url, headers=SVENSKA_API_HEADERS, impersonate="chrome", timeout=12)
+        except Exception:
+            # Fall back to the standard requests client if curl_cffi is unavailable or fails.
+            pass
+    return requests.get(url, headers=SVENSKA_API_HEADERS, timeout=12)
 
 def get_json(url: str, params: dict | None = None, timeout: int = 12):
     try:
-        if "api.spela.svenskaspel.se" in url or "api.www.svenskaspel.se" in url:
-            prime_svenska_session()
-        r = request_with_fallback(url, params=params, timeout=timeout, headers={
-            "Accept":"application/json",
-            "Accept-Language":"sv-SE,sv;q=0.9",
-            "Origin":"https://spela.svenskaspel.se",
-            "Referer":"https://spela.svenskaspel.se/",
-            "User-Agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        })
+        host = (requests.utils.urlparse(url).hostname or "").lower()
+        if host in {"api.spela.svenskaspel.se", "api.www.svenskaspel.se"}:
+            r = svenska_spel_get(url)
+            if params:
+                # Preserve query parameters without routing Svenska Spel through a cookie-bearing session.
+                r = svenska_spel_get(requests.Request("GET", url, params=params).prepare().url)
+        else:
+            r = request_with_fallback(url, params=params, timeout=timeout)
         r.raise_for_status()
         return r.json(), None
     except Exception as exc:
@@ -816,41 +807,20 @@ def _normalize_draw_matches(events: list[dict]) -> list[dict]:
 
 @st.cache_data(ttl=180, show_spinner=False)
 def fetch_svenska_spel_draws(product: str):
-    """Fetch draws from supported Svenska Spel hosts/slugs and retain useful HTTP-200 diagnostics."""
-    prime_error = prime_svenska_session()
+    """Fetch draws directly from the two official Svenska Spel API hosts."""
     hosts = ["https://api.spela.svenskaspel.se", "https://api.www.svenskaspel.se"]
-    slugs = [product]
+    products = [product]
     if product == "topptipset":
-        slugs = ["topptipset", "topptipsetfamily", "topptipsetextra"]
+        products = ["topptipset", "topptipsetfamily", "topptipsetextra"]
 
-    urls = []
-    for host in hosts:
-        for slug in slugs:
-            urls.append(f"{host}/draw/1/{slug}/draws")
-            urls.append(f"{host}/multibrand/draw/1/{slug}/draws")
-            if host == "https://api.spela.svenskaspel.se":
-                urls.append(f"{host}/draw/1/{slug}/draws?channel=WEB")
-    # Legacy public-site open-draw endpoints; they can expose active rounds when API draws is empty.
-    for slug in slugs:
-        urls.append(f"https://svenskaspel.se/{slug}/draws/open")
-    # Explicit Topptipset compatibility paths, including the legacy family/extra keys.
-    if product == "topptipset":
-        for slug in ("topptipset", "topptipsetfamily", "topptipsetextra"):
-            urls.append(f"https://api.spela.svenskaspel.se/draw/1/{slug}/draws")
-            urls.append(f"https://api.spela.svenskaspel.se/draw/1/{slug}/draws?channel=WEB")
-
-    unique_urls = list(dict.fromkeys(urls))
+    urls = list(dict.fromkeys(
+        f"{host}/draw/1/{slug}/draws"
+        for host in hosts for slug in products
+    ))
     errors, collected, used_urls, empty_200 = [], [], [], []
-    headers = {
-        "Accept": "application/json",
-        "Accept-Language": "sv-SE,sv;q=0.9",
-        "Origin": "https://spela.svenskaspel.se",
-        "Referer": "https://spela.svenskaspel.se/",
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-    }
-    for list_url in unique_urls:
+    for list_url in urls:
         try:
-            response = request_with_fallback(list_url, timeout=18, headers=headers, allow_proxy=True)
+            response = svenska_spel_get(list_url)
             status = response.status_code
             body = response.text or ""
             if status < 200 or status >= 300:
@@ -875,7 +845,7 @@ def fetch_svenska_spel_draws(product: str):
                 events = _extract_events(draw)
                 detail_errors = []
                 detail_url = f"{host}/draw/1/{slug}/draws/{draw_no}"
-                detail, detail_err = get_json(detail_url, timeout=18)
+                detail, detail_err = get_json(detail_url)
                 if detail_err:
                     detail_errors.append(detail_err)
                 else:
@@ -911,11 +881,7 @@ def fetch_svenska_spel_draws(product: str):
     if collected:
         error = None
     else:
-        proxy_ready = bool(secret("PROXY_USER") and secret("PROXY_PASS") and secret("PROXY_HOST"))
-        proxy_note = ("Proxy är konfigurerad i Streamlit Secrets." if proxy_ready else
-                      "Proxy saknas: lägg PROXY_USER, PROXY_PASS och PROXY_HOST i Streamlit Secrets om API:t blockerar serverns IP.")
-        error = "Ingen omgång hittades. " + proxy_note
-        if prime_error: error += " " + prime_error
+        error = "Ingen omgång hittades via Svenska Spels officiella API-adresser."
         if errors: error += " HTTP-fel: " + " | ".join(errors[:6])
         if empty_200: error += " Tomma/oläsbara 200-svar: " + " | ".join(empty_200[:8])
     return collected, error, "; ".join(used_urls)
