@@ -24,7 +24,8 @@ APP_NAME = "Spel-AI Pro 4.0"
 BASE_DIR = Path(__file__).resolve().parent
 BET_FILE = BASE_DIR / "submitted_bets.json"
 ATG_BASE = "https://www.atg.se/services/racinginfo/v1/api"
-KAMBI_BASE = "https://eu-offering-api.kambicdn.com/offering/v2018/atg/listView"
+KAMBI_BASE = "https://eu-offering-api.kambicdn.com/offering/v2018/ubse/listView"
+SVENSKA_SPEL_ACCESSKEY = "dbb9029c-2805-4176-8980-4673851565c2"
 FOOTBALL_DATA_BASE = "https://www.football-data.co.uk/mmz4281"
 TRAV_FORMS = ["V85", "V75", "V86", "GS75", "V64", "V65", "V5", "V4", "V3"]
 TRAV_ROW_PRICES = {"V85": .50, "V75": .50, "V86": .25, "GS75": 1., "V64": 1., "V65": 1., "V5": 1., "V4": 2., "V3": 10.}
@@ -214,10 +215,13 @@ def get_json(url: str, params: dict | None = None, timeout: int = 12):
     try:
         host = (requests.utils.urlparse(url).hostname or "").lower()
         if host in {"api.spela.svenskaspel.se", "api.www.svenskaspel.se"}:
-            r = svenska_spel_get(url)
+            # Svenska Spel's public draw API requires its public accesskey on both
+            # draw-list and draw-detail requests from cookie-less cloud runtimes.
+            query = {"accesskey": SVENSKA_SPEL_ACCESSKEY}
             if params:
-                # Preserve query parameters without routing Svenska Spel through a cookie-bearing session.
-                r = svenska_spel_get(requests.Request("GET", url, params=params).prepare().url)
+                query.update(params)
+            request_url = requests.Request("GET", url, params=query).prepare().url
+            r = svenska_spel_get(request_url)
         else:
             r = request_with_fallback(url, params=params, timeout=timeout)
         r.raise_for_status()
@@ -812,7 +816,7 @@ def fetch_svenska_spel_draws(product: str):
         products = ["topptipset", "topptipsetfamily", "topptipsetextra"]
 
     urls = list(dict.fromkeys(
-        f"{host}/draw/1/{slug}/draws"
+        f"{host}/draw/1/{slug}/draws?accesskey={SVENSKA_SPEL_ACCESSKEY}"
         for host in hosts for slug in products
     ))
     errors, collected, used_urls, empty_200 = [], [], [], []
@@ -842,7 +846,7 @@ def fetch_svenska_spel_draws(product: str):
                     continue
                 events = _extract_events(draw)
                 detail_errors = []
-                detail_url = f"{host}/draw/1/{slug}/draws/{draw_no}"
+                detail_url = f"{host}/draw/1/{slug}/draws/{draw_no}?accesskey={SVENSKA_SPEL_ACCESSKEY}"
                 detail, detail_err = get_json(detail_url)
                 if detail_err:
                     detail_errors.append(detail_err)
@@ -1214,9 +1218,6 @@ def auto_fill_football_selections(analyses: list[dict], model: str, target_rows:
 def render_football_tab():
     st.markdown("### ⚽ Fotboll · Svenska Spel")
     init_shared_date()
-    with st.expander("📋 Klistra in kupong från SvenskaSpel.se (Ctrl + V)", expanded=False):
-        football_pasted_text = st.text_area("Klistra in hela kupongtexten – även om lagnamn och procent ligger på separata rader", height=150, key="fb_pasted_coupon_text")
-    pasted_football_matches = parse_pasted_atg_matches(football_pasted_text) if football_pasted_text.strip() else []
     model_options=["Standard (Valfri budget)","Jokersystemet 4-6-3 (192 rader)","Reducera Fritt 1/X/2 % (192 rader)","Topptipset Reducerat (16 rader)","Matematiskt system"]+list(R_SYSTEMS)+list(U_SYSTEMS)
     if "fb_budget_stake" not in st.session_state: st.session_state["fb_budget_stake"]=192.0
     if "fb_budget_rows" not in st.session_state: st.session_state["fb_budget_rows"]=192
@@ -1276,17 +1277,6 @@ def render_football_tab():
                 pass
             st.rerun()
 
-    # A pasted coupon is a standalone fallback/override when the cloud API is blocked.
-    if pasted_football_matches:
-        pasted_football_shares=parse_atg_coupon_text(football_pasted_text,pasted_football_matches)
-        pasted_draw_matches = []
-        for pasted_index, m in enumerate(pasted_football_matches):
-            share=pasted_football_shares.get(pasted_index)
-            folk={"one":share[0],"x":share[1],"two":share[2]} if share else {}
-            pasted_draw_matches.append({"home":m["home"],"away":m["away"],"odds":{},"folk":folk,"raw":m.get("raw",{})})
-        draw = {"draw_number": "pasted", "draw_date": day_string, "label": "Inklistrad reservkupong",
-                "matches": pasted_draw_matches, "draw_state": "Inklistrad"}
-        st.info(f"Använder {len(pasted_draw_matches)} matcher från inklistrad reservkupong. Saknade odds redovisas inte som verifierat spelvärde.")
     if error:
         st.warning("Svenska Spels live-data kunde inte hämtas: "+str(error))
     if source:
@@ -1660,6 +1650,32 @@ def _kambi_event_markets(event: dict, sport_label: str) -> dict:
     return {"odds_1x2":[one_x_two.get(k,0.0) for k in ("1","X","2")],"over_odds":totals.get("over",0.0),"under_odds":totals.get("under",0.0)}
 
 
+@st.cache_data(ttl=90, show_spinner=False)
+def fetch_kambi_event_markets(event_id: str, sport_label: str):
+    """Fetch one selected Kambi event when the list response lacks a full market set."""
+    base = "https://eu-offering-api.kambicdn.com/offering/v2018/ubse/betoffer/event"
+    url = (f"{base}/{event_id}.json?lang=sv_SE&market=SE&client_id=2&channel_id=1")
+    try:
+        response = direct_session().get(
+            url, timeout=8,
+            headers={"Accept":"application/json", "Accept-Language":"sv-SE,sv;q=0.9", "User-Agent":"Mozilla/5.0"}
+        )
+        response.raise_for_status()
+        payload = response.json()
+        parsed = parse_kambi(payload, sport_label)
+        if parsed:
+            return parsed[0], None
+        # Some event-detail responses contain betOffers beside a bare event object.
+        for node in walk_dicts(payload):
+            if str(node.get("eventId") or node.get("id") or "") == str(event_id):
+                markets = _kambi_event_markets(node, sport_label)
+                return {"odds_1x2":markets["odds_1x2"], "over_odds":markets["over_odds"],
+                        "under_odds":markets["under_odds"]}, None
+        return None, "Eventsvaret innehöll inga tolkbara marknader."
+    except Exception as exc:
+        return None, f"{type(exc).__name__}: {exc}"
+
+
 def parse_kambi(payload:Any,sport_label:str):
     events=[]
     for node in walk_dicts(payload or {}):
@@ -1827,97 +1843,6 @@ def beam_coupon(match_models: list[dict], row_budget: int, max_xo: int, beam_wid
     return [[match_models[i]["labels"][j] for j in chosen] for i,chosen in enumerate(picks)],rows
 
 
-def _clean_pasted_coupon_line(value: str) -> str:
-    """Remove page chrome/league metadata while preserving plausible team names."""
-    line = clean(value).strip(" |\t")
-    line = re.sub(r"^\s*\d{1,2}[.)]\s*", "", line)
-    line = re.sub(r"\d{1,3}(?:[,.]\d{1,2})?\s*%", " ", line)
-    line = re.sub(r"\s+", " ", line).strip(" -–—|:")
-    if not line:
-        return ""
-    low = line.casefold().strip()
-    if low.startswith(("flag of ", "flag_", "flag-")):
-        return ""
-    if low in {"daily 5", "big 9", "spelstopp", "hemmalag", "bortalag", "hemma", "borta",
-               "1", "2", "3", "4", "5", "6", "7", "8", "9", "fotboll", "hockey",
-               "football", "ice hockey", "kupong", "matcher", "streck", "svenska folket",
-               "x", "1x2", "över", "under", "ö", "u", "spela", "lägg till", "radpris"}:
-        return ""
-    if re.fullmatch(r"\d{1,2}:\d{2}(?::\d{2})?", line):
-        return ""
-    if re.fullmatch(r"\d{1,2}[./-]\d{1,2}([./-]\d{2,4})?", line):
-        return ""
-    if re.search(r"\b(spelstopp|daily\s*5|big\s*9|flag of|kupong|odds|streckprocent|1x2|över|under|spela|radpris)\b", low):
-        return ""
-    if low in {"spain", "spanien", "england", "italy", "italien", "germany", "tyskland", "france", "frankrike"}:
-        return ""
-    # League/round descriptors are not team names. Keep club names such as "Real Sociedad".
-    if any(token in low for token in ("premier league", "la liga", "bundesliga", "serie a", "serie b",
-                                      "champions league", "europa league", "conference league", "allsvenskan",
-                                      "superettan", "league cup", "fa cup", "round of", "group stage")):
-        return ""
-    if len(line) > 70 or re.fullmatch(r"[\d.,%+\-]+", line):
-        return ""
-    return line
-
-
-def parse_pasted_atg_matches(text: str) -> list[dict]:
-    """Parse Ctrl+A/Ctrl+C pages where teams and 1/X/2 shares occupy separate lines."""
-    found, seen = [], set()
-    team_candidates = []
-    for raw in (text or "").splitlines():
-        # If a line contains team names plus a percentage, parse the fixture portion first.
-        line = clean(raw)
-        line = re.sub(r"\s+\d{1,3}(?:[,.]\d{1,2})?\s*%.*$", "", line).strip()
-        line = _clean_pasted_coupon_line(line)
-        if not line:
-            continue
-        explicit = re.search(r"^(.+?)\s+(?:–|—|\-|vs\.?|v)\s+(.+?)$", line, re.I)
-        if explicit:
-            home, away = clean(explicit.group(1)), clean(explicit.group(2))
-            if len(home) >= 2 and len(away) >= 2:
-                key = (home.casefold(), away.casefold())
-                if key not in seen:
-                    seen.add(key)
-                    found.append({"id": f"pasted-{len(found)+1}", "name": f"{home} – {away}", "home": home, "away": away,
-                                  "start": None, "odds_1x2": [0.0, 0.0, 0.0], "over_odds": 0.0, "under_odds": 0.0,
-                                  "raw": {"source": "pasted coupon"}, "market_available": False})
-            continue
-        team_candidates.append(line)
-
-    # Remove repeated team labels and pair the remaining consecutive team rows.
-    deduped = []
-    for candidate in team_candidates:
-        if candidate.casefold() not in {"hemmalag", "bortalag"}:
-            deduped.append(candidate)
-    for pos in range(0, len(deduped) - 1, 2):
-        home, away = deduped[pos], deduped[pos + 1]
-        key = (home.casefold(), away.casefold())
-        if key in seen:
-            continue
-        seen.add(key)
-        found.append({"id": f"pasted-{len(found)+1}", "name": f"{home} – {away}", "home": home, "away": away,
-                      "start": None, "odds_1x2": [0.0, 0.0, 0.0], "over_odds": 0.0, "under_odds": 0.0,
-                      "raw": {"source": "pasted coupon"}, "market_available": False})
-    return found
-
-def parse_atg_coupon_text(text: str, matches: list[dict]) -> dict:
-    """Extract three-way percentages by match order, including separate percentage lines."""
-    if not text or not matches:
-        return {}
-    all_values=[]
-    for line in (text or "").splitlines():
-        values=re.findall(r"(?<![\w])([0-9]{1,3}(?:[,.][0-9]{1,2})?)\s*%",line)
-        if values:
-            all_values.extend(sf(x) for x in values)
-    result={}
-    for idx in range(min(len(matches),len(all_values)//3)):
-        triple=all_values[idx*3:idx*3+3]
-        if len(triple)==3 and sum(triple)>0:
-            result[idx]=exact_percentages(triple)
-    return result
-
-
 def empty_net_adjusted_total(base_expected_goals: float, trailing_empty_net_factor: float = 0.12) -> float:
     """Simple late-game total-goals uplift for hockey totals; scenario assumption, not live model fit."""
     return max(0.0, float(base_expected_goals)) * (1.0 + max(0.0, float(trailing_empty_net_factor)))
@@ -1925,8 +1850,6 @@ def empty_net_adjusted_total(base_expected_goals: float, trailing_empty_net_fact
 
 def render_daily_big_tab():
     st.markdown("### 🏒⚽ Daily 5 & Big 9 · Kambi")
-    with st.expander("📋 Klistra in exakt kupong från ATG.se (Ctrl + V)",expanded=False):
-        pasted=st.text_area("Klistra in kupongtext inklusive streckprocent (%)",height=130,key="kambi_pasted_coupon")
     sport=st.radio("Sport",["Fotboll","Hockey"],horizontal=True,key="kambi_sport")
     kind_options=["Daily 5 Fotboll","Daily 5 Hockey","Nya Big 9 Fotboll"] if sport=="Fotboll" else ["Daily 5 Hockey"]
     kind=st.selectbox("Kupongtyp",kind_options,key="kambi_type")
@@ -1942,17 +1865,37 @@ def render_daily_big_tab():
     payload,error=fetch_kambi(slug)
     if error: st.warning("Kambi-utbudet kunde inte hämtas: "+error)
     matches=parse_kambi(payload,sport) if payload else []
-    kambi_available = bool(matches)
-    if not matches and pasted.strip():
-        matches = parse_pasted_atg_matches(pasted)
-        if matches:
-            st.info("Kambi saknar för tillfället odds. Kupongen byggs fristående från inklistrade ATG-matcher; 1X2/ÖU-priser visas som saknade och EV lämnas obekräftat.")
-        else:
-            st.warning("Ingen Kambi-feed och kunde inte läsa några matchrader ur inklistringen. Klistra in rader i formatet 'Hemmalag – Bortalag', gärna med ATG-streckprocent.")
     if not matches:
-        st.info("Vänta på Kambi eller klistra in ATG-kupongen ovan för att bygga utan Kambi-odds.")
+        st.info("Inga live-matcher kunde hämtas från Kambi eller ESPN just nu.")
         return
     indices=st.multiselect("Välj matcher",range(len(matches)),default=list(range(min(count,len(matches)))),format_func=lambda i:matches[i]["name"],key="kambi_selected")
+    if len(indices)>count:
+        st.warning(f"Välj högst {count} matcher för {kind}.")
+        indices=indices[:count]
+    selected_matches=[dict(matches[i]) for i in indices]
+    # Only selected events incur detail calls. Fetch when either the complete 1X2
+    # market or both sides of the Over/Under market are missing from listView.
+    sport_label="Hockey" if sport=="Hockey" else "Fotboll"
+    detail_errors=[]
+    for match in selected_matches:
+        odds=match.get("odds_1x2") or [0.0,0.0,0.0]
+        has_1x2=len(odds)>=3 and all(sf(value)>1 for value in odds[:3])
+        has_totals=sf(match.get("over_odds"))>1 and sf(match.get("under_odds"))>1
+        if not (has_1x2 and has_totals) and str(match.get("id","")).strip():
+            detail,detail_error=fetch_kambi_event_markets(str(match["id"]),sport_label)
+            if detail:
+                detail_odds=detail.get("odds_1x2") or [0.0,0.0,0.0]
+                if not has_1x2 and len(detail_odds)>=3 and all(sf(value)>1 for value in detail_odds[:3]):
+                    match["odds_1x2"]=detail_odds
+                if not has_totals and sf(detail.get("over_odds"))>1 and sf(detail.get("under_odds"))>1:
+                    match["over_odds"]=detail["over_odds"]
+                    match["under_odds"]=detail["under_odds"]
+                match["market_available"]=(len(match.get("odds_1x2") or [])>=3 and all(sf(v)>1 for v in match["odds_1x2"][:3])
+                                            and sf(match.get("over_odds"))>1 and sf(match.get("under_odds"))>1)
+            elif detail_error:
+                detail_errors.append(f"{match.get('name',match.get('id'))}: {detail_error}")
+    if detail_errors:
+        st.caption("Enstaka Kambi-event kunde inte kompletteras: " + " | ".join(detail_errors[:3]))
     row_price=.5 if kind.startswith("Nya Big") else 1.0
     if "kambi_stake" not in st.session_state: st.session_state["kambi_stake"]=50.0
     if "kambi_rows" not in st.session_state: st.session_state["kambi_rows"]=int(50.0/row_price)
@@ -1967,42 +1910,11 @@ def render_daily_big_tab():
     with stake_col: stake=st.number_input("Insats (kr)",min_value=0.0,step=1.0,key="kambi_stake",on_change=_kambi_stake_changed)
     with row_col: max_rows=st.number_input("Antal rader",min_value=0,step=1,key="kambi_rows",on_change=_kambi_rows_changed)
     row_budget=min(int(stake/row_price),int(max_rows)) if row_price else 0
-    if len(indices)>count: indices=indices[:count]
-    selected_matches=[matches[i] for i in indices]
     models=[kambi_six_outcomes(m,sport) for m in selected_matches]
-    pasted_shares=parse_atg_coupon_text(pasted,selected_matches)
-    for i, (match, model) in enumerate(zip(selected_matches, models)):
-        shares = pasted_shares.get(i)
-        if shares:
-            model["atg_shares"] = shares
-            share_probs = norm_probs(shares)
-            # ESPN's match-specific probabilities are the model baseline when
-            # bookmaker markets are absent. Blend only the pasted ATG pool shares.
-            if not model.get("market_available"):
-                model["result_prob"] = norm_probs(.70 * np.asarray(model["result_prob"]) + .30 * share_probs).tolist()
-                model["prob"] = norm_probs([
-                    model["result_prob"][("1", "X", "2").index(label[0])] *
-                    (model["p_over"] if label.endswith("Ö") else 1-model["p_over"])
-                    for label in model["labels"]
-                ]).tolist()
-                model["fallback_note"] = (f"{model.get('probability_source', 'ESPN-modell')} + "
-                                           f"{model.get('total_source', 'totalmodell')}; ATG-streck vägs in 30 %. "
-                                           "Inga verifierade marknadsodds.")
-            else:
-                model["result_prob"] = norm_probs(.85 * np.asarray(model["result_prob"]) + .15 * share_probs).tolist()
-                adjusted=[]
-                for j,label in enumerate(model["labels"]):
-                    result_index=("1","X","2").index(label[0])
-                    total_prob=model["p_over"] if label.endswith("Ö") else 1-model["p_over"]
-                    crowd_joint=float(share_probs[result_index]*total_prob)
-                    adjusted.append(.85*float(model["prob"][j])+.15*crowd_joint)
-                model["prob"]=norm_probs(adjusted).tolist()
-        elif not model.get("market_available"):
-            # Preserve match-specific ESPN probabilities from kambi_six_outcomes().
-            # Do not replace them with a neutral Dixon-Coles prior on an empty frame.
-            model["fallback_note"] = (f"{model.get('probability_source', 'ESPN-modell')} + "
-                                       f"{model.get('total_source', 'totalmodell')}; "
-                                       "Kambi-odds saknas och EV är inte verifierat.")
+    for model in models:
+        if not model.get("market_available"):
+            model["fallback_note"]=(f"{model.get('probability_source','ESPN-modell')} + {model.get('total_source','totalmodell')}; "
+                                     "Kambi saknar fullständiga marknadsodds och EV är inte verifierat.")
     max_xo=1 if kind.startswith("Daily 5") else 2
     selections,rows=beam_coupon(models,row_budget,max_xo)
     actual_stake=rows*row_price
@@ -2014,15 +1926,10 @@ def render_daily_big_tab():
             lines=[]
             for j,label in enumerate(model["labels"]):
                 odds=model["odds"][j]; ev=model["ev"][j]
-                if label in picks:
-                    lines.append(f"<span class='sign-on'>{label}</span>")
-                else:
-                    lines.append(f"<span class='sign-off'>{label}</span>")
+                lines.append(f"<span class='{'sign-on' if label in picks else 'sign-off'}'>{label}</span>")
                 evtext=(f"EV {ev:+.1f}%" if ev is not None else "EV saknas")
                 lines.append(f"<small>{odds:.2f} · {evtext}</small>")
-            shares=model.get("atg_shares")
-            share_text=f" · ATG-streck {shares[0]}-{shares[1]}-{shares[2]}%" if shares else ""
-            st.markdown(f"<div class='match-card'><b>{i}. {m['home']} – {m['away']}</b><div class='muted'>1X2 {m['odds_1x2']} · Ö/U {m['over_odds'] or '—'}/{m['under_odds'] or '—'}{share_text}</div><div style='display:flex;gap:6px;flex-wrap:wrap;margin-top:8px'>{' '.join(lines)}</div><div class='muted'>Valda: {', '.join(picks)} · P(Ö) {model['p_over']*100:.1f}%</div></div>",unsafe_allow_html=True)
+            st.markdown(f"<div class='match-card'><b>{i}. {m['home']} – {m['away']}</b><div class='muted'>1X2 {m['odds_1x2']} · Ö/U {m['over_odds'] or '—'}/{m['under_odds'] or '—'}</div><div style='display:flex;gap:6px;flex-wrap:wrap;margin-top:8px'>{' '.join(lines)}</div><div class='muted'>Valda: {', '.join(picks)} · P(Ö) {model['p_over']*100:.1f}%</div></div>",unsafe_allow_html=True)
             receipt_lines.append(f"{i}. {m['name']}: {', '.join(picks)}")
             if model.get("fallback_note"):
                 receipt_lines.append("   Modell: " + model["fallback_note"])
@@ -2034,8 +1941,8 @@ def render_daily_big_tab():
         if st.button("✅ Markera som inlämnad",key="kambi_submit",disabled=not selected_matches or rows<1):
             submit_bet("ATG Sport",kind,actual_stake,rows,summary,{"matches":[m["id"] for m in selected_matches],"selections":selections,"row_price":row_price})
             st.success("Kupongen sparad i submitted_bets.json.")
-    if not all(m["market_available"] for m in models):
-        st.caption("Obs: Kambi-odds saknas för minst en match. Kupongen kan ändå byggas med matchspecifik ESPN-lagstyrka/totalmodell och, när du klistrat in dem, 70/30-blandning med ATG-streckprocent. Odds/EV markeras inte som verifierade utan marknadspriser.")
+    if not all(m.get("market_available") for m in selected_matches):
+        st.caption("Obs: Kambi-odds saknas för minst en vald match. Modellen visar då matchspecifika ESPN-/reservsannolikheter, men EV lämnas obekräftat.")
 
 
 def render_card_actions(prefix: str, kind: str, product: str, stake: float, rows: int, description: str, copy_text: str, metadata: dict | None = None):
@@ -2224,15 +2131,24 @@ def main():
     st.set_page_config(page_title=APP_NAME, page_icon="🏆", layout="wide")
     inject_css()
     st.markdown("## 🏆 Spel-AI Pro 4.0 · Analys, kupong och historik")
-    refresh_col, status_col = st.columns([1, 4])
+    # Lightweight cached health checks for the two primary live feeds.
+    atg_status_payload, atg_status_error = get_json(f"{ATG_BASE}/calendar/day/{date.today().isoformat()}")
+    atg_live = bool(atg_status_payload) and not atg_status_error
+    ss_live = False
+    for status_product in ("stryktipset", "europatipset", "topptipset"):
+        status_draws, status_error, _ = fetch_svenska_spel_draws(status_product)
+        if status_draws and not status_error:
+            ss_live = True
+            break
+    refresh_col, atg_col, ss_col, status_col = st.columns([1.45, 1.05, 1.45, 2.2])
     with refresh_col:
         if st.button("↻ Uppdatera live-data", key="global_refresh"):
             st.cache_data.clear()
-            try:
-                setattr(http_session(), "_svenska_spel_primed", False)
-            except Exception:
-                pass
             st.rerun()
+    with atg_col:
+        st.markdown(f"<span class='{'badge-green' if atg_live else 'badge-red'}'>{'🟢' if atg_live else '🔴'} ATG Live</span>",unsafe_allow_html=True)
+    with ss_col:
+        st.markdown(f"<span class='{'badge-green' if ss_live else 'badge-red'}'>{'🟢' if ss_live else '🔴'} Svenska Spel Live</span>",unsafe_allow_html=True)
     with status_col:
         st.caption("Automatisk datahämtning · ATG · Svenska Spel · Kambi · Football-Data · Dixon–Coles")
     tabs = st.tabs([
