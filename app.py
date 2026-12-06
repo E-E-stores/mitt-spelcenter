@@ -775,7 +775,110 @@ def fetch_kambi_live_pool(sport_key="football", count=5):
         parsed.sort(key=lambda x: x["hot"], reverse=True)
         return parsed[:count] if len(parsed) >= count else []
     except Exception:
-        return []
+        return []def parse_atg_game_json(gjson, fallback_date=None):
+    if not isinstance(gjson, dict) or not gjson.get("races"):
+        return None
+    raw_races = gjson["races"]
+    gid = str(gjson.get("id") or "ATG_MOBIL")
+    gtype = next((gt for gt in ["V85", "V75", "V86", "GS75", "V64", "V65", "V5", "V4", "V3"] if gt in gid.upper()), "V75")
+    cur_str = str(fallback_date or datetime.now().strftime("%Y-%m-%d"))[:10]
+    top7_avd = _detect_top7_avd(gjson, raw_races)
+    races = []
+    r_month = int(cur_str[5:7]) if len(cur_str) >= 7 else datetime.now().month
+
+    for idx, race in enumerate(raw_races, start=1):
+        track_name = (race.get("track") or {}).get("name") or (gjson.get("track") or {}).get("name") or "ATG"
+        distance = int(race.get("distance") or 2140)
+        start_method = "Auto" if race.get("startMethod") == "auto" else "Volt"
+        lopp_info = {"track": track_name, "distance": distance, "auto": (start_method == "Auto")}
+        country = str((race.get("track") or {}).get("countryCode") or "SE").upper()
+        barfota_forbud = (country in ("SE", "SWE") and r_month in (12, 1, 2))
+        raw_horses, scratched_nrs = [], []
+        for s in race.get("starts", []):
+            nr = int(s.get("number", 0))
+            spar = int(s.get("postPosition", nr))
+            hname = s.get("horse", {}).get("name", f"Häst {nr}")
+            kusk = " ".join(str(s.get("driver", {}).get(k, "")) for k in ("firstName", "lastName")).strip()
+            is_scr = bool(s.get("scratched", False))
+            if is_scr:
+                scratched_nrs.append(nr)
+            pools = s.get("pools", {})
+            g_pool = pools.get(gtype, {}) or next(iter(pools.values()), {})
+            streck_pct = max(0.5, (g_pool.get("betDistribution", 0) or 0) / 100.0)
+            v_odds = (pools.get("vinnare", {}).get("odds", 0) or pools.get("WIN", {}).get("odds", 0) or 0) / 100.0
+            if v_odds <= 1.0:
+                v_odds = max(1.15, round(82.0 / streck_pct, 2))
+            raw_inv_odds = (1.0 / v_odds) if not is_scr else 0.0
+            h_stats = s.get("horse", {}).get("statistics", {}).get("life", {})
+            starts_cnt = int(h_stats.get("starts", 0) or 0)
+            wins_cnt = int((h_stats.get("placings") or {}).get("first", 0) or 0)
+            win_pct = (wins_cnt / starts_cnt * 100.0) if starts_cnt > 0 else 10.0
+            intjanat = ((h_stats.get("earnings", 0) or 0) / 100.0 / starts_cnt) if starts_cnt > 0 else 0.0
+            d_years = s.get("driver", {}).get("statistics", {}).get("years", {})
+            latest_y = sorted(d_years.keys())[-1] if d_years else None
+            kusk_pct = float(d_years[latest_y].get("winPercentage", 1000)) / 100.0 if latest_y else 10.0
+            shoes = s.get("horse", {}).get("shoes", {})
+            barfota = 0 if barfota_forbud else ((0 if (shoes.get("front") or {}).get("hasShoe", True) else 1) + (0 if (shoes.get("back") or {}).get("hasShoe", True) else 1))
+            sulky = (s.get("horse", {}).get("sulky") or {}).get("type", {}).get("text", "")
+            mult, tags = trav_form_och_forutsattningar({
+                "nr": nr, "spar": spar, "win_pct": win_pct, "starts": starts_cnt,
+                "intjanat": intjanat, "kusk_pct": kusk_pct, "barfota": barfota,
+                "sulky": sulky, "recent_starts": s.get("horse", {}).get("results", [])
+            }, lopp_info)
+            raw_horses.append({"nr": nr, "spar": spar, "namn": hname, "kusk": kusk, "streck": round(streck_pct, 1), "raw_inv": raw_inv_odds, "mult": mult, "odds": round(v_odds, 2), "tags": tags, "scratched": is_scr})
+        inv_sum = sum(h["raw_inv"] for h in raw_horses) or 1.0
+        active_idx = [i for i, h in enumerate(raw_horses) if not h["scratched"]]
+        if active_idx:
+            p_mkt = np.array([raw_horses[i]["raw_inv"] / inv_sum for i in active_idx])
+            p_frm = np.array([p_mkt[j] * raw_horses[i]["mult"] for j, i in enumerate(active_idx)])
+            p_blended = benter_log_blend(p_frm, p_mkt, alpha=0.60, beta=0.40)
+            for j, i in enumerate(active_idx):
+                h = raw_horses[i]
+                h["odds_prob"] = round(float(p_mkt[j]) * 100.0, 1)
+                h["ai_pct"] = round(float(p_blended[j]) * 100.0, 1)
+                h["ev"] = round(h["odds_prob"] - h["streck"], 1)
+        for h in raw_horses:
+            if h["scratched"]:
+                h["odds_prob"], h["ai_pct"], h["ev"] = 0.0, 0.0, 0.0
+        raw_horses.sort(key=lambda x: (not x["scratched"], x["ai_pct"]), reverse=True)
+        for rank_i, h in enumerate(raw_horses):
+            h["rank"] = "STR" if h["scratched"] else ("A" if rank_i < 2 else ("B" if rank_i < 4 else "C"))
+            h["pts"] = 1 if h["scratched"] else (3 if rank_i < 2 else (2 if rank_i < 4 else 1))
+        if raw_horses:
+            races.append({"avd": idx, "track": track_name, "dist": f"{track_name} · {distance}m {start_method}", "horses": raw_horses, "scratched": scratched_nrs})
+    return {f"{gtype} · {cur_str} · {races[0]['track']} ({gid})": {"type": gtype, "races": races, "top7_avd": top7_avd}} if races else None
+
+def parse_svs_draw_json(payload, label="Stryktipset"):
+    if not isinstance(payload, dict):
+        return None
+    draws = payload.get("draws") if isinstance(payload.get("draws"), list) else ([payload] if isinstance(payload.get("drawEvents"), list) else ([payload.get("draw")] if isinstance((payload.get("draw") or {}).get("drawEvents"), list) else []))
+    rounds = {}
+    for d in draws:
+        events = d.get("drawEvents") or []
+        if not events:
+            continue
+        dnum = d.get("drawNumber") or d.get("id") or "Live"
+        matches = []
+        for ev in events:
+            nr = int(ev.get("eventNumber") or len(matches) + 1)
+            desc = str(ev.get("eventDescription") or f"Match {nr}").strip()
+            sf = ev.get("svenskaFolket") or ev.get("distribution") or {}
+            s1, sx = int(sf.get("one", 34) or 34), int(sf.get("x", 33) or 33)
+            s2 = max(1, 100 - s1 - sx)
+            odds = ev.get("odds", {})
+            try:
+                o1, ox, o2 = float(str(odds.get("one", "2.80")).replace(",", ".")), float(str(odds.get("x", "3.30")).replace(",", ".")), float(str(odds.get("two", "2.60")).replace(",", "."))
+                inv = (1 / o1) + (1 / ox) + (1 / o2)
+                p1, px, p2 = (1 / o1) / inv * 100.0, (1 / ox) / inv * 100.0, (1 / o2) / inv * 100.0
+            except Exception:
+                p1, px, p2 = float(s1), float(sx), float(s2)
+            o1_i, ox_i = max(1, int(round(p1))), max(1, int(round(px)))
+            matches.append({"nr": nr, "match": desc, "s1": s1, "sx": sx, "s2": s2, "o1": o1_i, "ox": ox_i, "o2": max(1, 100 - o1_i - ox_i), "src": "Mobil Live"})
+        if matches:
+            g_lbl = "Topptipset" if len(matches) == 8 else label
+            rounds[f"{g_lbl} · Omg {dnum} (Live Mobil)"] = {"game_type": g_lbl, "rows": len(matches), "matches": matches}
+    return rounds or None
+
 st.markdown("## 🏆 Spel-AI Pro 4.0 · Analys, kupong och historik")
 st.caption("100 % Live ATG, Svenska Spel & Kambi · Benter-blend, Open Stretch & Jokersystemet (4-6-3)")
 
@@ -812,26 +915,25 @@ with tabs[0]:
                 st.session_state.trav_date = dt_val
                 st.success(f"Startdatum satt till {dt_val}!")
 
-with tabs[1]:
-    games_dict = fetch_atg_games(st.session_state.trav_date)
-    if not games_dict:
-        st.warning("Inga aktiva travomgångar hittades just nu hos ATG. Klicka på 'Uppdatera live-data' eller välj annat startdatum i kalendern.")
-        if st.button("↻ Uppdatera live-data från ATG", key="retry_atg"):
+with tabs[2]:
+    rounds_dict = fetch_svs_rounds()
+    if st.session_state.get("manual_svs_rounds"):
+        rounds_dict = {**st.session_state["manual_svs_rounds"], **rounds_dict}
+    if not rounds_dict:
+        st.warning("Inga öppna fotbollsomgångar hittades automatiskt. Ladda in omgången på 5 sekunder via mobilen nedan:")
+        if st.button("↻ Uppdatera live-data från Svenska Spel", key="retry_svs"):
             st.cache_data.clear()
             st.rerun()
-        with st.expander("🔍 Anslutningsstatus (ATG / Svenska Spel / Kambi)", expanded=True):
-            for lbl_u, test_u in [
-                ("ATG Kalender", f"https://atg.se{st.session_state.trav_date}"),
-                ("ATG Produkt V75", "https://atg.se"),
-                ("Svenska Spel Stryktipset", "https://svenskaspel.se"),
-                ("Kambi / ATG Sport", "https://kambicdn.com"),
-            ]:
-                for mode_n, prx in [("Direkt", None), ("Proxy", PROXIES)]:
-                    try:
-                        tr = requests.get(test_u, headers={"User-Agent": "Mozilla/5.0"}, proxies=prx, timeout=5)
-                        st.write(f"**{lbl_u} ({mode_n}):** HTTP `{tr.status_code}` · Typ: `{tr.headers.get('content-type', '')[:35]}`")
-                    except Exception as ex:
-                        st.write(f"**{lbl_u} ({mode_n}):** Fel `{type(ex).__name__}`")
+        with st.expander("📱 Ladda Svenska Spel via mobilen (1-klicks länk + klistra in)", expanded=True):
+            svs_p = st.selectbox("1. Välj spelform", ["stryktipset", "europatipset", "topptipset"], key="mob_svs_sp")
+            st.markdown(f"👉 **[Steg 1: Öppna {svs_p.capitalize()} i webbläsaren](https://svenskaspel.se{svs_p}/draws)** → Markera allt → Kopiera")
+            raw_svs_txt = st.text_area("Steg 2: Klistra in kopierad Svenska Spel-JSON här", height=90, key="mob_svs_paste")
+            if st.button("🚀 Ladda in fotbollsomgång", type="primary", key="mob_svs_load") and raw_svs_txt.strip():
+                parsed_s = parse_svs_draw_json(json.loads(raw_svs_txt), svs_p.capitalize())
+                if parsed_s:
+                    st.session_state["manual_svs_rounds"] = parsed_s
+                    st.rerun()
+
 
     else:
         st.markdown("<span class='live-pill'>🟢 100 % Live-data hämtad från ATG (7-dagarskalender · odds, streck, spår, balans & strykningar)</span>", unsafe_allow_html=True)
