@@ -918,15 +918,18 @@ with tabs[2]:
             pills_html += f"<span class='{cls}'>{lbl}</span>"
         c3.markdown(pills_html, unsafe_allow_html=True)
 
-            if spec["mode"] in ("joker", "rf", "topp"):
-
+                    if spec["mode"] in ("joker", "rf", "topp"):
             if row["utg_group"] == "Fri hel":
-                 utg_disp = "Fri hel (1X2)"
+                utg_disp = "Fri hel (1X2)"
             elif row["utg_group"] != "–":
                 utg_disp = f"{row['utg_group']}: {row['utg']}"
             else:
                 utg_disp = f"Spik: {row['utg']}"
             c4.markdown(f"<span class='utg-box'>{utg_disp}</span>", unsafe_allow_html=True)
+        else:
+            c4.caption(f"Värdekvot: {row['val_ratio']:.2f}")
+        c5.markdown(f"**{row['best_ev']}**")
+
 
         else:
             c4.caption(f"Värdekvot: {row['val_ratio']:.2f}")
