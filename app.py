@@ -455,7 +455,7 @@ def get_svs_fallback():
     }
 def generate_sport_system(matches, system_name, target_rows, u1_r, u2_r, u3_r, game_type):
     spec = SPORT_SYSTEM_SPECS[system_name]
-       mode = spec["mode"]
+    mode = spec["mode"]
     if mode in ("joker", "rf") and n_m >= 13 and (spec["target"] == 192 or (target_rows is not None and target_rows >= 192)):
         n_hel, n_halv = 4, 6
     else:
