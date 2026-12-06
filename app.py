@@ -500,13 +500,13 @@ def generate_sport_system(matches, system_name, target_rows, u1_r, u2_r, u3_r, g
 
     hel_sorted = sorted(list(hel_idx))
     halv_sorted = sorted(list(halv_idx))
-    utg_grp_map = {}
-    for g_nr in range(1, 4):
+       for g_nr in range(1, 4):
         if g_nr - 1 < len(hel_sorted):
             utg_grp_map[hel_sorted[g_nr - 1]] = f"Utgång {g_nr}"
-        for h_i in halv_sorted[(g_nr - 1) * 2: g_nr * 2]:
-                for extra_hel in hel_sorted[3:]:
-    utg_grp_map[extra_hel] = "Fri hel"
+    for h_i in halv_sorted[(g_nr - 1) * 2: g_nr * 2]:
+            utg_grp_map[h_i] = f"Utgång {g_nr}"
+    for extra_hel in hel_sorted[3:]:
+        utg_grp_map[extra_hel] = "Fri hel"
 
     grp_fav_count = {"Utgång 1": 0, "Utgång 2": 0, "Utgång 3": 0}
 
