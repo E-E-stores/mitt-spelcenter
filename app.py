@@ -1501,11 +1501,33 @@ def fetch_kambi(sport: str):
             for item in data.get("events", []) if isinstance(data, dict) else []:
                 competitions = item.get("competitions") or []
                 competitors = competitions[0].get("competitors", []) if competitions else []
-                home = next((c.get("team", {}).get("displayName") for c in competitors if c.get("homeAway") == "home"), "")
-                away = next((c.get("team", {}).get("displayName") for c in competitors if c.get("homeAway") == "away"), "")
+                home_comp = next((c for c in competitors if c.get("homeAway") == "home"), {})
+                away_comp = next((c for c in competitors if c.get("homeAway") == "away"), {})
+                home = (home_comp.get("team") or {}).get("displayName", "")
+                away = (away_comp.get("team") or {}).get("displayName", "")
                 if home and away:
+                    def record_summary(comp):
+                        records = comp.get("records") or []
+                        if isinstance(records, dict):
+                            records = [records]
+                        return clean(next((r.get("summary") or r.get("displayValue") for r in records if isinstance(r, dict)), ""))
+                    competition_odds = competitions[0].get("odds") or [] if competitions else []
+                    if isinstance(competition_odds, dict):
+                        competition_odds = [competition_odds]
+                    over_under = 0.0
+                    odds_details = ""
+                    for odd in competition_odds:
+                        if not isinstance(odd, dict):
+                            continue
+                        candidate = sf(odd.get("overUnder") or odd.get("total"), 0.0)
+                        if candidate > 0:
+                            over_under = candidate
+                            odds_details = clean(odd.get("details") or odd.get("provider", {}).get("name", ""))
+                            break
                     events.append({"id": item.get("id"), "eventId": item.get("id"), "name": f"{home} - {away}",
-                                   "homeName": home, "awayName": away, "start": item.get("date"), "participants": []})
+                                   "homeName": home, "awayName": away, "start": item.get("date"), "participants": [],
+                                   "espn_home_record": record_summary(home_comp), "espn_away_record": record_summary(away_comp),
+                                   "espn_over_under": over_under, "espn_odds_details": odds_details})
             if events:
                 return {"events": events}, "Kambi saknas; visar riktiga matcher från ESPN. Odds saknas och EV är därför inte verifierat."
         else:
@@ -1577,8 +1599,26 @@ def parse_kambi(payload:Any,sport_label:str):
         away=next((clean(p.get("name")) for p in participants if str(p.get("participantId")) in ("2","away")),clean(e.get("awayName")))
         if not home and " - " in name: home,away=[x.strip() for x in name.split(" - ",1)]
         markets=_kambi_event_markets(e,sport_label)
-        out.append({"id":eid,"name":name or f"{home} – {away}","home":home,"away":away,"start":e.get("start"),"odds_1x2":markets["odds_1x2"],"over_odds":markets["over_odds"],"under_odds":markets["under_odds"],"raw":e})
+        out.append({"id":eid,"name":name or f"{home} – {away}","home":home,"away":away,"start":e.get("start"),"odds_1x2":markets["odds_1x2"],"over_odds":markets["over_odds"],"under_odds":markets["under_odds"],"espn_home_record":e.get("espn_home_record", ""),"espn_away_record":e.get("espn_away_record", ""),"espn_over_under":sf(e.get("espn_over_under"),0.0),"espn_odds_details":e.get("espn_odds_details", ""),"raw":e})
     return out
+
+
+def _espn_record_strength(summary: str, sport: str) -> float | None:
+    """Return a bounded team strength from ESPN W-L-(D/OTL) records."""
+    nums = [int(x) for x in re.findall(r"\d+", str(summary or ""))]
+    if len(nums) < 2:
+        return None
+    wins, losses = nums[0], nums[1]
+    third = nums[2] if len(nums) >= 3 else 0
+    games = wins + losses + third
+    if games <= 0:
+        return None
+    if sport.lower() == "hockey":
+        # NHL-style W-L-OTL: points percentage on a 2-point scale.
+        return (2.0 * wins + third) / (2.0 * games)
+    # Football-style W-L-D (or W-D-L): use the first two fields as W/L
+    # and treat the third as draws. ESPN record formats vary by competition.
+    return (3.0 * wins + third) / (3.0 * games)
 
 
 def kambi_six_outcomes(match: dict, sport: str):
@@ -1586,27 +1626,61 @@ def kambi_six_outcomes(match: dict, sport: str):
     valid=[x for x in odds if x>1]
     if len(valid)==3:
         implied=norm_probs([1/x for x in odds])
+        probability_source="Kambi-odds"
     else:
-        implied=np.array([.43,.27,.30])
+        home_strength=_espn_record_strength(match.get("espn_home_record", ""), sport)
+        away_strength=_espn_record_strength(match.get("espn_away_record", ""), sport)
+        if home_strength is not None and away_strength is not None:
+            # Record-derived rating with a restrained home advantage. The
+            # draw mass is sport-specific and reduced as team-strength gap grows.
+            gap=float(np.clip(home_strength-away_strength,-0.65,0.65))
+            home_raw=math.exp(1.25*gap+0.12)
+            away_raw=math.exp(-1.25*gap)
+            draw_base=0.25 if sport=="Fotboll" else 0.22
+            draw_raw=draw_base*math.exp(-1.0*abs(gap))
+            implied=norm_probs([home_raw,draw_raw,away_raw])
+            probability_source="ESPN-lagresultat"
+        else:
+            implied=np.array([.40,.27,.33]) if sport=="Fotboll" else np.array([.44,.0,.56])
+            probability_source="generell reservmodell"
     over=match.get("over_odds",0); under=match.get("under_odds",0)
     if over>1 and under>1:
         p_over=float(norm_probs([1/over,1/under])[0])
+        total_source="Kambi-odds"
     else:
-        # Explicit fallback prior; do not pretend this is bookmaker-derived.
-        p_over=.52 if sport=="Fotboll" else .50
+        line=sf(match.get("espn_over_under"),0.0)
+        home_strength=_espn_record_strength(match.get("espn_home_record", ""), sport)
+        away_strength=_espn_record_strength(match.get("espn_away_record", ""), sport)
+        if line>0 and home_strength is not None and away_strength is not None:
+            # A competition-specific line anchors the estimate; team form
+            # shifts it modestly. No bookmaker price is inferred from the line.
+            baseline=0.535 if sport=="Fotboll" else 0.515
+            strength_shift=float(np.clip((home_strength+away_strength-1.0)*0.10,-0.045,0.045))
+            line_shift=float(np.clip((line-(2.5 if sport=="Fotboll" else 5.5))*0.025,-0.06,0.06))
+            p_over=float(np.clip(baseline+strength_shift+line_shift,0.38,0.68))
+            total_source="ESPN-lagresultat/totalgräns"
+        elif home_strength is not None and away_strength is not None:
+            combined=(home_strength+away_strength)/2.0
+            p_over=float(np.clip((0.49 if sport=="Hockey" else 0.51)+(combined-0.5)*0.16,0.40,0.64))
+            total_source="ESPN-lagresultat"
+        else:
+            p_over=.51 if sport=="Fotboll" else .50
+            total_source="generell reservmodell"
     if sport=="Hockey":
-        # Modest empty-net uplift is a scenario adjustment, not an observed market price.
         p_over=min(.95,p_over+.015)
     p_under=1-p_over
     probs=[];labels=[];evs=[];estimated_odds=[]
     for i,sign in enumerate(("1","X","2")):
         for total,pt in (("Ö",p_over),("U",p_under)):
             prob=float(implied[i]*pt)
-            # Joint odds are an independence approximation; EV is shown only when both markets exist.
             joint_odd=(odds[i]*(over if total=="Ö" else under)) if odds[i]>1 and (over if total=="Ö" else under)>1 else 0
             ev=(prob*joint_odd-1)*100 if joint_odd>1 else None
             labels.append(sign+total);probs.append(prob);estimated_odds.append(joint_odd);evs.append(ev)
-    return {"labels":labels,"prob":probs,"odds":estimated_odds,"ev":evs,"market_available":len(valid)==3 and over>1 and under>1,"p_over":p_over,"result_prob":implied.tolist()}
+    return {"labels":labels,"prob":probs,"odds":estimated_odds,"ev":evs,
+            "market_available":len(valid)==3 and over>1 and under>1,"p_over":p_over,
+            "result_prob":implied.tolist(),"probability_source":probability_source,
+            "total_source":total_source,"home_record":match.get("espn_home_record", ""),
+            "away_record":match.get("espn_away_record", ""),"espn_over_under":sf(match.get("espn_over_under"),0.0)}
 
 
 def beam_coupon(match_models: list[dict], row_budget: int, max_xo: int, beam_width: int = 1000):
@@ -1640,7 +1714,22 @@ def beam_coupon(match_models: list[dict], row_budget: int, max_xo: int, beam_wid
                     if new_rows>row_budget:
                         continue
                     coverage=min(.999999,sum(float(probs[j]) for j in subset))
-                    score=log_score+math.log(max(coverage,1e-9))
+                    # Reward genuine priced value when present; never invent EV
+                    # for ESPN-only estimates. Match-specific probability profiles
+                    # already encode favorite/underdog strength in probs.
+                    priced_evs=[model.get("ev", [None]*len(labels))[j] for j in subset]
+                    known_evs=[float(v) for v in priced_evs if v is not None]
+                    ev_bonus=(sum(max(-20.0,min(30.0,v)) for v in known_evs)/100.0) if known_evs else 0.0
+                    strength_bonus=0.0
+                    result_probs=model.get("result_prob", [])
+                    for j in subset:
+                        outcome=labels[j]
+                        sign=outcome[0]
+                        sign_idx={"1":0,"X":1,"2":2}.get(sign,1)
+                        # Small preference for selections aligned with a strong
+                        # model edge, without forcing the same market on every match.
+                        strength_bonus += max(0.0,float(result_probs[sign_idx])-(1.0/3.0))*0.08
+                    score=log_score+math.log(max(coverage,1e-9))+ev_bonus+strength_bonus
                     expanded.append((picks+[list(subset)],new_rows,score,new_xo))
         if not expanded:
             return [[] for _ in match_models],0
