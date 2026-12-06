@@ -1730,10 +1730,15 @@ def render_single_bets_tab():
                 picks=[h for h in hs if not h.get("scratched") and (not chosen or h["number"] in chosen)]
                 picks=sorted(picks,key=lambda h:h.get("ai_pct",0),reverse=True)[:4]
                 st.write(f"Avd {avd}: "+(" · ".join(f"{h['number']} {h['name']} ({h['ai_pct']:.1f}%)" for h in picks) if picks else "Saknar hästdata"))
-            dd_rows=math.prod(max(1,len([h for h in hs if not h.get("scratched") and (not selections[-2+i] or h["number"] in selections[-2+i])])) for i,hs in enumerate(last))
+            dd_counts=[]
+            for offset, hs in enumerate(last):
+                selection_index=len(analyses)-len(last)+offset
+                selected_numbers=selections[selection_index] if selection_index < len(selections) else []
+                dd_counts.append(max(1, len([h for h in hs if not h.get("scratched") and (not selected_numbers or h["number"] in selected_numbers)])))
+            dd_rows=math.prod(dd_counts)
             dd_stake=st.number_input("DD/LD · Insats per rad (kr)",min_value=0.0,value=1.0,step=.5,key="single_dd_price")
             st.caption(f"Kombinationer i underlaget: {dd_rows} · beräknad insats {dd_rows*dd_stake:.2f} kr (utdelningsodds ej tillgängliga)")
-            dd_text="DD/LD\n"+"\n".join(f"Avd {i+1}: "+", ".join(f"{h['number']} {h['name']}" for h in hs if not h.get("scratched") and (not selections[-2+offset] or h["number"] in selections[-2+offset])) for offset,hs in enumerate(last))
+            dd_text="DD/LD\n"+"\n".join(f"Avd {len(analyses)-len(last)+offset+1}: "+", ".join(f"{h['number']} {h['name']}" for h in hs if not h.get("scratched") and (not (selections[len(analyses)-len(last)+offset] if len(analyses)-len(last)+offset < len(selections) else []) or h["number"] in selections[len(analyses)-len(last)+offset])) for offset,hs in enumerate(last))
             render_card_actions("single_dd","Trav","DD/LD",dd_rows*dd_stake,dd_rows,"Aktivt DD/LD-underlag",dd_text,{"selections":selections[-2:]})
             st.markdown('</div>',unsafe_allow_html=True)
 
