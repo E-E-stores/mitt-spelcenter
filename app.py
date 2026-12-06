@@ -481,7 +481,7 @@ def fetch_svs_rounds():
     fd_map = load_fd_form_map()
     fd_names = sorted(fd_map.keys())
     for prod, label in [("stryktipset", "Stryktipset"), ("europatipset", "Europatipset"), ("topptipset", "Topptipset")]:
-        urls = [
+urls = [
     f"https://svenskaspel.se{prod}/draws",
     f"https://svenskaspel.se{prod}/draws",
     f"https://svenskaspel.se{prod}/draws",
@@ -489,7 +489,7 @@ def fetch_svs_rounds():
 if prod == "topptipset":
     urls.append("https://svenskaspel.se")
 
-        for url in urls:
+for url in urls:
             r = smart_get(url, referer=f"https://svenskaspel.se{prod}/", timeout=10)
             if r is None:
                 continue
