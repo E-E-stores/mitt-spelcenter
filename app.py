@@ -924,7 +924,7 @@ with tabs[2]:
             elif row["utg_group"] != "–":
                 utg_disp = f"{row['utg_group']}: {row['utg']}"
             else:
-                utg_disp = f"Spik: {row['utg']}"
+                    utg_disp = f"Spik: {row['utg']}"
             c4.markdown(f"<span class='utg-box'>{utg_disp}</span>", unsafe_allow_html=True)
         else:
             c4.caption(f"Värdekvot: {row['val_ratio']:.2f}")
