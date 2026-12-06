@@ -246,7 +246,7 @@ def fetch_atg_games(date_str):
     found_ids = []
     seen_ids = set()
 
-    for day_offset in range(7):
+    for day_offset in range(3):
         cur_dt = base_dt + timedelta(days=day_offset)
         cur_str = cur_dt.strftime("%Y-%m-%d")
         dag_lbl = veckodagar[cur_dt.weekday()]
