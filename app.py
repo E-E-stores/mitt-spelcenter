@@ -70,13 +70,15 @@ _P_USER = "djuvdbdx-rotate:j6fd2894upmq"
 _P_HOST = "p.webshare.io:80"
 PROXIES = {"http": f"http://{_P_USER}@{_P_HOST}/", "https": f"http://{_P_USER}@{_P_HOST}/"}
 
-def smart_get(url, referer=None, timeout=12, expect_json=True):
+def smart_get(url, referer=None, timeout=4, expect_json=True):
+    timeout = min(timeout, 4)
     hdrs = dict(HEADERS)
     if referer:
         hdrs["Referer"] = referer
     for prx in (PROXIES, None):
         try:
             r = requests.get(url, headers=hdrs, proxies=prx, timeout=timeout)
+
             if r.status_code == 200:
                 if expect_json and not url.endswith(".csv"):
                     data = r.json()
