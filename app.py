@@ -129,7 +129,8 @@ def secret(name: str, default: str = "") -> str:
         return default
 
 
-def make_session():
+def _build_session(use_proxy: bool = False):
+    """Create a browser-like session; proxy is opt-in and never used for public feeds."""
     if curl_requests is not None:
         try:
             session = curl_requests.Session(impersonate="chrome")
@@ -137,20 +138,14 @@ def make_session():
             session = requests.Session()
     else:
         session = requests.Session()
-    user, password, host = secret("PROXY_USER"), secret("PROXY_PASS"), secret("PROXY_HOST")
-    if user and password and host:
-        proxy = host if "://" in host else "http://" + host
-        scheme, rest = proxy.split("://", 1)
-        if "@" not in rest:
-            proxy = f"{scheme}://{user}:{password}@{rest}"
-        session.proxies = {"http": proxy, "https": proxy}
-    return session
-
-
-@st.cache_resource
-def http_session():
-    session = make_session()
-    # Keep one browser-like session so homepage cookies are reused by every API call.
+    if use_proxy:
+        user, password, host = secret("PROXY_USER"), secret("PROXY_PASS"), secret("PROXY_HOST")
+        if user and password and host:
+            proxy = host if "://" in host else "http://" + host
+            scheme, rest = proxy.split("://", 1)
+            if "@" not in rest:
+                proxy = f"{scheme}://{user}:{password}@{rest}"
+            session.proxies = {"http": proxy, "https": proxy}
     session.headers.update({
         "Accept": "application/json",
         "Accept-Language": "sv-SE,sv;q=0.9",
@@ -161,13 +156,55 @@ def http_session():
     return session
 
 
+@st.cache_resource
+def direct_session():
+    return _build_session(use_proxy=False)
+
+
+@st.cache_resource
+def http_session():
+    """Shared Svenska Spel session; uses configured proxy where available."""
+    return _build_session(use_proxy=True)
+
+
+def _must_be_direct(url: str) -> bool:
+    host = (requests.utils.urlparse(url).hostname or "").lower()
+    return (host == "atg.se" or host.endswith(".atg.se") or host.endswith("kambicdn.com")
+            or host.endswith("espn.com") or host.endswith("football-data.co.uk"))
+
+
+def _is_proxy_failure(exc: Exception) -> bool:
+    message = f"{type(exc).__name__}: {exc}".casefold()
+    return ("402" in message or "407" in message or "proxyerror" in message
+            or "connecterror" in message or "connectionerror" in message
+            or "connect tunnel" in message or "tunnel connection failed" in message)
+
+
+def request_with_fallback(url: str, *, params=None, timeout=12, headers=None, allow_proxy=True):
+    """Use direct connection for ATG/Kambi/ESPN/football-data; retry Svenska Spel direct on proxy failure."""
+    hdrs = headers or {}
+    if _must_be_direct(url) or not allow_proxy:
+        return direct_session().get(url, params=params, timeout=timeout, headers=hdrs)
+    proxied = http_session()
+    try:
+        response = proxied.get(url, params=params, timeout=timeout, headers=hdrs)
+        if response.status_code not in (402, 407):
+            return response
+        # Some proxy gateways return an HTTP response rather than raising CONNECT errors.
+        return direct_session().get(url, params=params, timeout=timeout, headers=hdrs)
+    except Exception as exc:
+        if not _is_proxy_failure(exc):
+            raise
+        # A paid/blocked proxy must never take down the app; retry immediately without it.
+        return direct_session().get(url, params=params, timeout=timeout, headers=hdrs)
+
 def prime_svenska_session():
     """GET the Svenska Spel homepage once per shared session to establish cookies."""
     session = http_session()
     if getattr(session, "_svenska_spel_primed", False):
         return None
     try:
-        response = session.get("https://spela.svenskaspel.se/", timeout=15, headers={
+        response = request_with_fallback("https://spela.svenskaspel.se/", timeout=15, headers={
             "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
             "Accept-Language": "sv-SE,sv;q=0.9",
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
@@ -183,10 +220,9 @@ def prime_svenska_session():
 
 def get_json(url: str, params: dict | None = None, timeout: int = 12):
     try:
-        session = http_session()
         if "api.spela.svenskaspel.se" in url or "api.www.svenskaspel.se" in url:
             prime_svenska_session()
-        r = session.get(url, params=params, timeout=timeout, headers={
+        r = request_with_fallback(url, params=params, timeout=timeout, headers={
             "Accept":"application/json",
             "Accept-Language":"sv-SE,sv;q=0.9",
             "Origin":"https://spela.svenskaspel.se",
@@ -201,7 +237,7 @@ def get_json(url: str, params: dict | None = None, timeout: int = 12):
 
 def get_text(url: str, timeout: int = 15):
     try:
-        r = http_session().get(url, timeout=timeout, headers={"User-Agent":"Mozilla/5.0", "Accept":"text/csv,*/*"})
+        r = request_with_fallback(url, timeout=timeout, headers={"User-Agent":"Mozilla/5.0", "Accept":"text/csv,*/*"})
         r.raise_for_status()
         return r.text, None
     except Exception as exc:
@@ -776,7 +812,6 @@ def fetch_svenska_spel_draws(product: str):
 
     unique_urls = list(dict.fromkeys(urls))
     errors, collected, used_urls, empty_200 = [], [], [], []
-    session = http_session()
     headers = {
         "Accept": "application/json",
         "Accept-Language": "sv-SE,sv;q=0.9",
@@ -786,7 +821,7 @@ def fetch_svenska_spel_draws(product: str):
     }
     for list_url in unique_urls:
         try:
-            response = session.get(list_url, timeout=18, headers=headers)
+            response = request_with_fallback(list_url, timeout=18, headers=headers, allow_proxy=True)
             status = response.status_code
             body = response.text or ""
             if status < 200 or status >= 300:
@@ -1370,7 +1405,7 @@ def fetch_kambi(sport: str):
         (f"{base}/event/live/open.json?lang=sv_SE&market=SE&client_id=2&channel_id=1", "live-open"),
     ]
     errors = []
-    session = http_session()
+    session = direct_session()
     headers = {"Accept": "application/json", "Accept-Language": "sv-SE,sv;q=0.9", "User-Agent": "Mozilla/5.0"}
     for url, source in endpoints:
         try:
@@ -1564,67 +1599,77 @@ def beam_coupon(match_models: list[dict], row_budget: int, max_xo: int, beam_wid
 
 
 def _clean_pasted_coupon_line(value: str) -> str:
+    """Remove page chrome/league metadata while preserving plausible team names."""
     line = clean(value).strip(" |\t")
     line = re.sub(r"^\s*\d{1,2}[.)]\s*", "", line)
     line = re.sub(r"\d{1,3}(?:[,.]\d{1,2})?\s*%", " ", line)
     line = re.sub(r"\s+", " ", line).strip(" -–—|:")
     if not line:
         return ""
-    low = line.casefold()
-    if low.startswith("flag of ") or low in {"daily 5", "big 9", "spelstopp", "hemmalag", "bortalag", "1", "2", "3", "4", "5", "6", "7", "8", "9"}:
+    low = line.casefold().strip()
+    if low.startswith(("flag of ", "flag_", "flag-")):
         return ""
-    if re.fullmatch(r"\d{1,2}:\d{2}", line) or re.fullmatch(r"\d{1,2}[./-]\d{1,2}([./-]\d{2,4})?", line):
+    if low in {"daily 5", "big 9", "spelstopp", "hemmalag", "bortalag", "hemma", "borta",
+               "1", "2", "3", "4", "5", "6", "7", "8", "9", "fotboll", "hockey",
+               "football", "ice hockey", "kupong", "matcher", "streck", "svenska folket"}:
         return ""
-    if any(token in low for token in ("spelstopp", "daily 5", "big 9", "flag of ", "kupong", "fotboll", "hockey")):
+    if re.fullmatch(r"\d{1,2}:\d{2}(?::\d{2})?", line):
+        return ""
+    if re.fullmatch(r"\d{1,2}[./-]\d{1,2}([./-]\d{2,4})?", line):
+        return ""
+    if re.search(r"\b(spelstopp|daily\s*5|big\s*9|flag of|kupong|odds|streckprocent)\b", low):
         return ""
     if low in {"spain", "spanien", "england", "italy", "italien", "germany", "tyskland", "france", "frankrike"}:
         return ""
-    if any(token in low for token in ("league", "liga", "bundesliga", "premier division", "championship", "serie a", "serie b", "allsvenskan", "superettan", "copa del", "fa cup")):
+    # League/round descriptors are not team names. Keep club names such as "Real Sociedad".
+    if any(token in low for token in ("premier league", "la liga", "bundesliga", "serie a", "serie b",
+                                      "champions league", "europa league", "conference league", "allsvenskan",
+                                      "superettan", "league cup", "fa cup", "round of", "group stage")):
+        return ""
+    if len(line) > 70 or re.fullmatch(r"[\d.,%+\-]+", line):
         return ""
     return line
 
 
 def parse_pasted_atg_matches(text: str) -> list[dict]:
-    """Parse ATG Ctrl+A/Ctrl+C text, including teams and percentages on separate lines."""
+    """Parse Ctrl+A/Ctrl+C pages where teams and 1/X/2 shares occupy separate lines."""
     found, seen = [], set()
-    lines = [clean(x) for x in (text or "").splitlines()]
-    # First handle explicit single-line fixtures.
     team_candidates = []
-    for raw in lines:
-        line = _clean_pasted_coupon_line(raw)
+    for raw in (text or "").splitlines():
+        # If a line contains team names plus a percentage, parse the fixture portion first.
+        line = clean(raw)
+        line = re.sub(r"\s+\d{1,3}(?:[,.]\d{1,2})?\s*%.*$", "", line).strip()
+        line = _clean_pasted_coupon_line(line)
         if not line:
             continue
         explicit = re.search(r"^(.+?)\s+(?:–|—|\-|vs\.?|v)\s+(.+?)$", line, re.I)
         if explicit:
             home, away = clean(explicit.group(1)), clean(explicit.group(2))
             if len(home) >= 2 and len(away) >= 2:
-                key=(home.casefold(),away.casefold())
+                key = (home.casefold(), away.casefold())
                 if key not in seen:
                     seen.add(key)
-                    found.append({"id":f"pasted-{len(found)+1}","name":f"{home} – {away}","home":home,"away":away,
-                                  "start":None,"odds_1x2":[0.0,0.0,0.0],"over_odds":0.0,"under_odds":0.0,
-                                  "raw":{"source":"ATG pasted coupon"},"market_available":False})
-            continue
-        # Ignore numeric percentage rows and common UI labels; retain plausible team/club names.
-        if re.search(r"%|\d", line) or len(line) > 70:
+                    found.append({"id": f"pasted-{len(found)+1}", "name": f"{home} – {away}", "home": home, "away": away,
+                                  "start": None, "odds_1x2": [0.0, 0.0, 0.0], "over_odds": 0.0, "under_odds": 0.0,
+                                  "raw": {"source": "pasted coupon"}, "market_available": False})
             continue
         team_candidates.append(line)
 
-    # ATG's copied page often places home and away team names on adjacent lines.
-    # Pair sequential candidates; skip duplicates already parsed from explicit fixtures.
-    for pos in range(0, len(team_candidates)-1, 2):
-        home, away = team_candidates[pos], team_candidates[pos+1]
-        if home.casefold() in {"hemma", "borta", "hemma lag", "borta lag"} or away.casefold() in {"hemma", "borta"}:
-            continue
-        key=(home.casefold(),away.casefold())
+    # Remove repeated team labels and pair the remaining consecutive team rows.
+    deduped = []
+    for candidate in team_candidates:
+        if candidate.casefold() not in {"hemmalag", "bortalag"}:
+            deduped.append(candidate)
+    for pos in range(0, len(deduped) - 1, 2):
+        home, away = deduped[pos], deduped[pos + 1]
+        key = (home.casefold(), away.casefold())
         if key in seen:
             continue
         seen.add(key)
-        found.append({"id":f"pasted-{len(found)+1}","name":f"{home} – {away}","home":home,"away":away,
-                      "start":None,"odds_1x2":[0.0,0.0,0.0],"over_odds":0.0,"under_odds":0.0,
-                      "raw":{"source":"ATG pasted coupon"},"market_available":False})
+        found.append({"id": f"pasted-{len(found)+1}", "name": f"{home} – {away}", "home": home, "away": away,
+                      "start": None, "odds_1x2": [0.0, 0.0, 0.0], "over_odds": 0.0, "under_odds": 0.0,
+                      "raw": {"source": "pasted coupon"}, "market_available": False})
     return found
-
 
 def parse_atg_coupon_text(text: str, matches: list[dict]) -> dict:
     """Extract three-way percentages by match order, including separate percentage lines."""
