@@ -139,11 +139,11 @@ def fetch_atg_games(date_str):
                 h["ev"] = round(h["odds_prob"] - h["streck"], 1) if not h["scratched"] else 0.0
             raw_h.sort(key=lambda x: (not x["scratched"], x["ai_pct"]), reverse=True)
             for ri, h in enumerate(raw_h):
-                h["rank"] = "STR" if h["scratched"] else ("A" if ri < 2 else ("B" if ri < 4 else "C"))
+                                h["rank"] = "STR" if h["scratched"] else ("A" if ri < 2 else ("B" if ri < 4 else "C"))
                 h["pts"] = 1 if h["scratched"] else (3 if ri < 2 else (2 if ri < 4 else 1))
             if raw_h:
-            if raw_h:
                 races.append({"avd": idx, "track": trk, "dist": f"{trk} · {dist}m {'Auto' if auto else 'Volt'}", "horses": raw_h, "scratched": scr_nrs})
+
         if races:
             avail[f"{gt} · {days_sv[cdt.weekday()]} {cdt.strftime('%Y-%m-%d')} · {races[0]['track']} ({gid})"] = {"type": gt, "races": races}
     if avail: return avail, True
