@@ -921,7 +921,7 @@ with tabs[2]:
             if spec["mode"] in ("joker", "rf", "topp"):
 
             if row["utg_group"] == "Fri hel":
-                utg_disp = "Fri hel (1X2)"
+                 utg_disp = "Fri hel (1X2)"
             elif row["utg_group"] != "–":
                 utg_disp = f"{row['utg_group']}: {row['utg']}"
             else:
