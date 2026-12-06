@@ -239,7 +239,8 @@ def fetch_atg_games(date_str):
     except Exception:
         base_dt = datetime.now()
 
-    atg_bases = ("https://atg.se", "https://atg.se")
+        atg_bases = ("https://atg.se", "https://atg.se")
+
     found_ids = []
     seen_ids = set()
 
@@ -424,7 +425,8 @@ def load_fd_form_map():
     season = f"{sy % 100:02d}{(sy + 1) % 100:02d}"
     team_games = {}
     for div in ("E0", "E1", "E2", "SP1", "SP2", "D1", "D2", "I1", "I2", "F1", "F2"):
-        r = smart_get(f"https://football-data.co.uk{season}/{div}.csv", timeout=10)
+                r = smart_get(f"https://football-data.co.uk{season}/{div}.csv", timeout=10)
+
         if r is None:
             continue
         try:
@@ -480,12 +482,13 @@ def fetch_svs_rounds():
     fd_names = sorted(fd_map.keys())
     for prod, label in [("stryktipset", "Stryktipset"), ("europatipset", "Europatipset"), ("topptipset", "Topptipset")]:
         urls = [
-            f"https://svenskaspel.se{prod}/draws",
-            f"https://svenskaspel.se{prod}/draws",
-            f"https://svenskaspel.se{prod}/draws",
-        ]
-        if prod == "topptipset":
-            urls.append("https://svenskaspel.se")
+    f"https://svenskaspel.se{prod}/draws",
+    f"https://svenskaspel.se{prod}/draws",
+    f"https://svenskaspel.se{prod}/draws",
+]
+if prod == "topptipset":
+    urls.append("https://svenskaspel.se")
+
         for url in urls:
             r = smart_get(url, referer=f"https://svenskaspel.se{prod}/", timeout=10)
             if r is None:
@@ -504,6 +507,7 @@ def fetch_svs_rounds():
                     events = d.get("drawEvents") or []
                     if not events:
                         for du in (f"https://svenskaspel.se{prod}/draws/{dnum}", f"https://svenskaspel.se{prod}/draws/{dnum}"):
+
                             dr = smart_get(du, referer=f"https://svenskaspel.se{prod}/", timeout=10)
                             if dr is not None:
                                 dj = dr.json()
