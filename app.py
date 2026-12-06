@@ -577,9 +577,19 @@ def render_trav_tab():
     # budget sync values are displayed as the only two numeric controls in the top panel.
     row_price=TRAV_ROW_PRICES[product]
     if "trav_budget_stake" not in st.session_state: st.session_state["trav_budget_stake"]=192.0
-    if "trav_budget_rows" not in st.session_state: st.session_state["trav_budget_rows"]=int(192/row_price)
-    with top[1]: st.number_input("Insats (kr)",min_value=0.0,step=1.0,key="trav_budget_stake",on_change=lambda:st.session_state.update(trav_budget_rows=int(st.session_state.trav_budget_stake/row_price)))
-    with top[2]: st.number_input("Antal rader",min_value=0,step=1,key="trav_budget_rows",on_change=lambda:st.session_state.update(trav_budget_stake=round(st.session_state.trav_budget_rows*row_price,2)))
+    if "trav_budget_rows" not in st.session_state: st.session_state["trav_budget_rows"]=int(round(192.0/row_price))
+    previous_row_price=st.session_state.get("_trav_row_price")
+    if previous_row_price is None:
+        st.session_state["_trav_row_price"]=row_price
+    elif abs(float(previous_row_price)-float(row_price))>1e-9:
+        st.session_state["trav_budget_rows"]=int(round(float(st.session_state["trav_budget_stake"])/row_price))
+        st.session_state["_trav_row_price"]=row_price
+    def _trav_stake_changed(price=row_price):
+        st.session_state["trav_budget_rows"]=int(round(float(st.session_state["trav_budget_stake"])/price))
+    def _trav_rows_changed(price=row_price):
+        st.session_state["trav_budget_stake"]=round(int(st.session_state["trav_budget_rows"])*price,2)
+    with top[1]: st.number_input("Insats (kr)",min_value=0.0,step=1.0,key="trav_budget_stake",on_change=_trav_stake_changed)
+    with top[2]: st.number_input("Antal rader",min_value=0,step=1,key="trav_budget_rows",on_change=_trav_rows_changed)
     with top[3]:
         build_col, reset_col = st.columns(2)
         with build_col:
@@ -619,14 +629,29 @@ def render_trav_tab():
     races=normalize_races(payload, product)
     if not races: st.warning("ATG-svaret innehöll inga identifierbara lopp."); return
     race_analyses=[analyse_horses(r["runners"],r["track"],date.fromisoformat(game["day"])) for r in races]
-    if reset_clicked or build_clicked or "trav_built_selections" not in st.session_state or st.session_state.get("trav_built_game")!=game["id"]:
+    if (reset_clicked or build_clicked or "trav_built_selections" not in st.session_state
+            or st.session_state.get("trav_built_game") != game["id"]
+            or st.session_state.get("trav_built_rows") != target_rows):
         picks,actual=build_trav_selections(race_analyses,target_rows)
-        st.session_state["trav_built_selections"]=picks; st.session_state["trav_built_game"]=game["id"]
+        st.session_state["trav_built_selections"]=picks
+        st.session_state["trav_built_game"]=game["id"]
+        st.session_state["trav_built_rows"]=target_rows
     selections=st.session_state.get("trav_built_selections",[])
     # Current analysis is shared with DD/LD and single-game tab.
     st.session_state["active_trav_analysis"]={"product":product,"game":game,"races":races,"analyses":race_analyses,"selections":selections,"row_price":row_price}
     row_count=math.prod(max(1,len(x)) for x in selections) if selections else 0
     actual_stake=row_count*row_price
+    trav_spikes=[]; trav_falls=[]; trav_value=[]
+    for race_no, ranked in enumerate(race_analyses,1):
+        for horse in ranked:
+            item=f"Avd {race_no}: {horse['number']} {horse['name']}"
+            if horse.get("spik_candidate"): trav_spikes.append(item+f" ({horse['ai_pct']:.1f}% AI)")
+            if horse.get("overbet"): trav_falls.append(item+f" (streck {horse.get('market_pct_norm',0):.1f}%, EV {horse.get('ev',0):.1f}%)")
+            if horse.get("ev",0)>0 and not horse.get("overbet") and not horse.get("scratched"): trav_value.append(item+f" (EV {horse['ev']:.1f}%)")
+    with st.expander("🧠 Sammanfattad omgångsanalys (Spikar, fällningar & bästa skrällar)", expanded=False):
+        st.markdown("**Spikkandidater**\n\n"+("  \n".join(trav_spikes[:8]) if trav_spikes else "Inga hästar uppfyller spikkriterierna."))
+        st.markdown("**Överstreckade favoriter som fälls**\n\n"+("  \n".join(trav_falls[:12]) if trav_falls else "Inga tydliga fällningar enligt skyddsregeln."))
+        st.markdown("**Bästa positiva EV-drag**\n\n"+("  \n".join(sorted(trav_value,key=lambda x:float(re.search(r'EV ([+-]?[0-9.]+)%',x).group(1)),reverse=True)[:12]) if trav_value else "Inga positiva EV-värden med tillgängliga odds."))
     col_left,col_right=st.columns([2.25,1.05])
     with col_left:
         st.markdown(f'<div class="atg-hdr">{product} · {game["track"] or "ATG"} · INSATS: {row_count} × {row_price:.2f} kr = {actual_stake:.2f} kr</div>',unsafe_allow_html=True)
@@ -802,8 +827,12 @@ def fetch_svenska_spel_draws(product: str):
     for host in hosts:
         for slug in slugs:
             urls.append(f"{host}/draw/1/{slug}/draws")
+            urls.append(f"{host}/multibrand/draw/1/{slug}/draws")
             if host == "https://api.spela.svenskaspel.se":
                 urls.append(f"{host}/draw/1/{slug}/draws?channel=WEB")
+    # Legacy public-site open-draw endpoints; they can expose active rounds when API draws is empty.
+    for slug in slugs:
+        urls.append(f"https://svenskaspel.se/{slug}/draws/open")
     # Explicit Topptipset compatibility paths, including the legacy family/extra keys.
     if product == "topptipset":
         for slug in ("topptipset", "topptipsetfamily", "topptipsetextra"):
@@ -1160,17 +1189,26 @@ def auto_fill_football_selections(analyses: list[dict], model: str, target_rows:
                 result.append("".join(sorted(["1X2"[j] for j in ranked[:2]],key="1X2".index)))
         return result
 
-    # Topptipset 16 rows: four singles and four halves.
+    # Topptipset Reducerat: 2 singles + 2 full covers + 4 half covers.
+    # The downstream builder reduces this base system to 16 AI-weighted rows.
     if model.startswith("Topptipset"):
         if n != 8:
             raise ValueError("Topptipset Reducerat kräver 8 matcher.")
         strongest=sorted(confidence,key=lambda x:x[0],reverse=True)
-        singles={x[1] for x in strongest[:4]}
-        return [
-            "1X2"[safe_rank(i)[0]] if i in singles else
-            "".join(sorted(["1X2"[j] for j in safe_rank(i)[:2]],key="1X2".index))
-            for i in range(n)
-        ]
+        singles={x[1] for x in strongest[:2]}
+        remaining=[x for x in confidence if x[1] not in singles]
+        weakest=sorted(remaining,key=lambda x:x[0])
+        full={x[1] for x in weakest[:2]}
+        result=[]
+        for i in range(n):
+            ranked=safe_rank(i)
+            if i in singles:
+                result.append("1X2"[ranked[0]])
+            elif i in full:
+                result.append("1X2")
+            else:
+                result.append("".join(sorted(["1X2"[j] for j in ranked[:2]],key="1X2".index)))
+        return result
 
     # Official family systems require exact full/half counts from their published family spec.
     if model in R_SYSTEMS or model in U_SYSTEMS:
@@ -1276,8 +1314,12 @@ def render_football_tab():
 
     # A pasted coupon is a standalone fallback/override when the cloud API is blocked.
     if pasted_football_matches:
-        pasted_draw_matches = [{"home": m["home"], "away": m["away"], "odds": {}, "folk": {}, "raw": m.get("raw", {})}
-                               for m in pasted_football_matches]
+        pasted_football_shares=parse_atg_coupon_text(football_pasted_text,pasted_football_matches)
+        pasted_draw_matches = []
+        for pasted_index, m in enumerate(pasted_football_matches):
+            share=pasted_football_shares.get(pasted_index)
+            folk={"one":share[0],"x":share[1],"two":share[2]} if share else {}
+            pasted_draw_matches.append({"home":m["home"],"away":m["away"],"odds":{},"folk":folk,"raw":m.get("raw",{})})
         draw = {"draw_number": "pasted", "draw_date": day_string, "label": "Inklistrad reservkupong",
                 "matches": pasted_draw_matches, "draw_state": "Inklistrad"}
         st.info(f"Använder {len(pasted_draw_matches)} matcher från inklistrad reservkupong. Saknade odds redovisas inte som verifierat spelvärde.")
@@ -1315,6 +1357,18 @@ def render_football_tab():
             st.session_state[f"fb_selection_{product}_{draw['draw_number']}_{i}"]=value
         selections=auto_selections
         st.session_state["fb_last_build_token"]=datetime.now().isoformat()
+    fb_spikes=[]; fb_falls=[]; fb_value=[]
+    for match_no,(match_item,analysis_item) in enumerate(zip(matches,analyses),1):
+        selected_best=max(range(3),key=lambda j:analysis_item["prob"][j])
+        sign_name=("1","X","2")[selected_best]
+        fb_spikes.append(f"{match_no}. {match_item['home']} – {match_item['away']}: {sign_name} ({analysis_item['pct'][selected_best]}% AI)")
+        for outcome_idx,sign in enumerate(("1","X","2")):
+            if analysis_item["overbet"][outcome_idx]: fb_falls.append(f"{match_no}. {match_item['home']} – {match_item['away']}: {sign} (folk {analysis_item['folk'][outcome_idx]}%, AI {analysis_item['pct'][outcome_idx]}%)")
+            if analysis_item["value_vs_folk"][outcome_idx]>=5 and not analysis_item["overbet"][outcome_idx]: fb_value.append((analysis_item["value_vs_folk"][outcome_idx],f"{match_no}. {match_item['home']} – {match_item['away']}: {sign} (värde +{analysis_item['value_vs_folk'][outcome_idx]:.1f}%)"))
+    with st.expander("🧠 Sammanfattad omgångsanalys",expanded=False):
+        st.markdown("**AI:s främsta tecken per match**\n\n"+("  \n".join(fb_spikes) if fb_spikes else "Ingen matchanalys tillgänglig."))
+        st.markdown("**Överstreckade favoriter som fälls**\n\n"+("  \n".join(fb_falls) if fb_falls else "Inga tydliga fällningar enligt Gambling Cabin-skyddet."))
+        st.markdown("**Bästa värdedrag (EV+ mot folkets streck)**\n\n"+("  \n".join(item for _,item in sorted(fb_value,reverse=True)[:12]) if fb_value else "Inga tydliga värdedrag identifierade."))
     st.session_state["active_sport_analysis"]={"product":product_name,"draw":draw,"matches":matches,"analyses":analyses,"selections":selections,"model":model}
 
     col_left,col_right=st.columns([2.25,1.05])
@@ -1611,13 +1665,14 @@ def _clean_pasted_coupon_line(value: str) -> str:
         return ""
     if low in {"daily 5", "big 9", "spelstopp", "hemmalag", "bortalag", "hemma", "borta",
                "1", "2", "3", "4", "5", "6", "7", "8", "9", "fotboll", "hockey",
-               "football", "ice hockey", "kupong", "matcher", "streck", "svenska folket"}:
+               "football", "ice hockey", "kupong", "matcher", "streck", "svenska folket",
+               "x", "1x2", "över", "under", "ö", "u", "spela", "lägg till", "radpris"}:
         return ""
     if re.fullmatch(r"\d{1,2}:\d{2}(?::\d{2})?", line):
         return ""
     if re.fullmatch(r"\d{1,2}[./-]\d{1,2}([./-]\d{2,4})?", line):
         return ""
-    if re.search(r"\b(spelstopp|daily\s*5|big\s*9|flag of|kupong|odds|streckprocent)\b", low):
+    if re.search(r"\b(spelstopp|daily\s*5|big\s*9|flag of|kupong|odds|streckprocent|1x2|över|under|spela|radpris)\b", low):
         return ""
     if low in {"spain", "spanien", "england", "italy", "italien", "germany", "tyskland", "france", "frankrike"}:
         return ""
@@ -1698,6 +1753,13 @@ def render_daily_big_tab():
     with st.expander("📋 Klistra in exakt kupong från ATG.se (Ctrl + V)",expanded=False):
         pasted=st.text_area("Klistra in kupongtext inklusive streckprocent (%)",height=130,key="kambi_pasted_coupon")
     sport=st.radio("Sport",["Fotboll","Hockey"],horizontal=True,key="kambi_sport")
+    kind_options=["Daily 5 Fotboll","Daily 5 Hockey","Nya Big 9 Fotboll"] if sport=="Fotboll" else ["Daily 5 Hockey"]
+    kind=st.selectbox("Kupongtyp",kind_options,key="kambi_type")
+    context=(sport,kind)
+    if st.session_state.get("_kambi_last_context") != context:
+        st.session_state.pop("kambi_selected",None)
+        st.session_state["_kambi_last_context"]=context
+    count=9 if kind.startswith("Nya Big") else 5
     slug="football" if sport=="Fotboll" else "ice_hockey"
     if sport=="Hockey":
         espn_hockey,espn_hockey_error=fetch_espn_scoreboard("hockey")
@@ -1715,8 +1777,6 @@ def render_daily_big_tab():
     if not matches:
         st.info("Vänta på Kambi eller klistra in ATG-kupongen ovan för att bygga utan Kambi-odds.")
         return
-    kind=st.selectbox("Kupongtyp",["Daily 5 Fotboll","Daily 5 Hockey","Nya Big 9 Fotboll"] if sport=="Fotboll" else ["Daily 5 Hockey"],key="kambi_type")
-    count=9 if kind.startswith("Nya Big") else 5
     indices=st.multiselect("Välj matcher",range(len(matches)),default=list(range(min(count,len(matches)))),format_func=lambda i:matches[i]["name"],key="kambi_selected")
     row_price=.5 if kind.startswith("Nya Big") else 1.0
     if "kambi_stake" not in st.session_state: st.session_state["kambi_stake"]=50.0
@@ -1866,6 +1926,7 @@ def render_single_bets_tab():
             st.markdown('</div>',unsafe_allow_html=True)
 
             st.markdown('<div class="atg-card"><div class="atg-card-top">TRIO · 1:a + 3 motbud</div>',unsafe_allow_html=True)
+            trio_orders = []
             if top7_horses:
                 first=top7_horses[0]; opponents=top7_horses[1:4]
                 st.write(f"1:a: #{first['number']} {first['name']}")
