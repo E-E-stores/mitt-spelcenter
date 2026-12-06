@@ -312,16 +312,57 @@ def calendar_games(payload: Any, daystr: str):
     return out
 
 
-def normalize_races(payload: Any):
+def _atg_number(value: Any, *, kind: str = "plain") -> float:
+    """Normalize ATG numeric values; odds may be hundredths and pools are % or hundredths of %."""
+    if isinstance(value, dict):
+        # API variants wrap scalar values in objects.
+        for key in ("value", "odds", "betDistribution", "percentage", "percent", "winOdds"):
+            if key in value and value[key] is not None:
+                value = value[key]
+                break
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else None
+    number = sf(value, 0.0)
+    if kind == "odds" and number > 40:
+        number /= 100.0
+    elif kind == "percent" and number > 100:
+        number /= 100.0
+    return number
+
+
+def normalize_races(payload: Any, game_type: str = ""):
     races=payload.get("races",[]) if isinstance(payload,dict) else []
     output=[]
+    pool_keys=[]
+    if game_type:
+        pool_keys.extend([game_type, game_type.lower(), game_type.upper(), game_type.replace("-", "")])
+    # ATG payloads can use product-specific aliases; check common pool names too.
+    pool_keys.extend(["vinnare", "Vinnare", "winner"])
     for ri,race in enumerate(races,1):
         starts=race.get("starts") or race.get("runners") or []
         track=clean((race.get("track") or {}).get("name") if isinstance(race.get("track"),dict) else race.get("track"))
         arr=[]
         for s in starts:
             horse=s.get("horse") or {}; driver=s.get("driver") or {}; num=int(sf(s.get("number"),len(arr)+1))
-            arr.append({"number":num,"name":clean(horse.get("name") or s.get("name") or f"Häst {num}"),"driver":clean(driver.get("name")),"win_pct":sf(s.get("winPercentage") or s.get("winPercent")),"driver_pct":sf((driver.get("statistics") or {}).get("winPercentage") or driver.get("winPercentage")),"odds":sf(s.get("odds") or s.get("winOdds")),"market_pct":sf(s.get("betDistribution") or s.get("percentage")),"post":int(sf(s.get("postPosition"),num)),"shoe":clean(s.get("shoe") or s.get("shoes")),"bike":clean(s.get("sulky") or s.get("bike")),"gallops":int(sf(s.get("gallopsLastFive") or s.get("gallopCount"))),"scratched":bool(s.get("scratched")),"track":track,"start_method":clean(race.get("startMethod"))})
+            pools=s.get("pools") if isinstance(s.get("pools"),dict) else {}
+            winner_pool=pools.get("vinnare") or pools.get("Vinnare") or pools.get("winner") or {}
+            raw_odds=(winner_pool.get("odds") if isinstance(winner_pool,dict) else None)
+            if raw_odds is None:
+                raw_odds=s.get("odds") if s.get("odds") is not None else s.get("winOdds")
+            odds=_atg_number(raw_odds,kind="odds")
+
+            raw_distribution=None
+            # The selected streckspel's pool is authoritative when available.
+            for key in pool_keys:
+                pool=pools.get(key)
+                if isinstance(pool,dict) and pool.get("betDistribution") is not None:
+                    raw_distribution=pool.get("betDistribution")
+                    break
+            if raw_distribution is None:
+                raw_distribution=s.get("betDistribution") if s.get("betDistribution") is not None else s.get("percentage")
+            market_pct=_atg_number(raw_distribution,kind="percent")
+
+            arr.append({"number":num,"name":clean(horse.get("name") or s.get("name") or f"Häst {num}"),"driver":clean(driver.get("name")),"win_pct":_atg_number(s.get("winPercentage") or s.get("winPercent"),kind="percent"),"driver_pct":_atg_number((driver.get("statistics") or {}).get("winPercentage") or driver.get("winPercentage"),kind="percent"),"odds":odds,"market_pct":market_pct,"post":int(sf(s.get("postPosition"),num)),"shoe":clean(s.get("shoe") or s.get("shoes")),"bike":clean(s.get("sulky") or s.get("bike")),"gallops":int(sf(s.get("gallopsLastFive") or s.get("gallopCount"))),"scratched":bool(s.get("scratched")),"track":track,"start_method":clean(race.get("startMethod"))})
         if arr: output.append({"race_no":ri,"track":track,"start_method":clean(race.get("startMethod")),"runners":arr})
     return output
 
@@ -341,7 +382,14 @@ def analyse_horses(runners: list[dict], track: str, day: date):
         if barefoot and day.month not in (12,1,2): score+=.08
         if any(t in h["bike"].lower() for t in ("amerikansk","jänkar","bike")): score+=.06
         score-=min(h["gallops"],5)*.07
-        form.append(max(.01,score)); market.append(1/h["odds"] if h["odds"]>1 else max(h["market_pct"],.1))
+        form.append(max(.01,score))
+        # Prefer the actual game-pool bet distribution; otherwise derive market strength from win odds.
+        if h["market_pct"] > 0:
+            market.append(h["market_pct"])
+        elif h["odds"] > 1:
+            market.append(1.0 / h["odds"])
+        else:
+            market.append(max(h["win_pct"], .1))
     fp=norm_probs(form); mp=norm_probs(market)
     blended=norm_probs(np.exp(.6*np.log(np.maximum(fp,1e-8))+.4*np.log(np.maximum(mp,1e-8))))
     ranked=[]
@@ -365,39 +413,75 @@ def analyse_horses(runners: list[dict], track: str, day: date):
 
 
 def build_trav_selections(race_analyses:list[list[dict]], budget_rows:int, max_spikes:int=2):
-    """Välj upp till två kvalificerade A-spikar och 3–5 A/B-hästar i övriga lopp."""
-    if not race_analyses: return [],0
-    spike_candidates=[]
-    for i,hs in enumerate(race_analyses):
-        candidates=[h for h in hs if h.get("spik_candidate")]
-        if candidates: spike_candidates.append((i,candidates[0]))
-    spike_candidates=sorted(spike_candidates,key=lambda x:(x[1]["ai_pct"],x[1]["ev"]),reverse=True)[:max(0,min(2,max_spikes))]
-    spike_map={i:h for i,h in spike_candidates}
-    choices=[]
-    for i,hs in enumerate(race_analyses):
-        eligible=[h for h in hs if h["rank"] in ("A","B") and not h["scratched"] and not h["overbet"]]
-        if i in spike_map: choices.append([(1,[spike_map[i]])])
-        else:
-            counts=[]
-            for n in (3,4,5):
-                if len(eligible)>=n: counts.append((n,eligible[:n]))
-            if not counts:
-                fallback=[h for h in hs if not h["scratched"] and not h["overbet"]]
-                counts=[(min(3,len(fallback)),fallback[:3])] if fallback else [(0,[])]
-            choices.append(counts)
-    best=None
-    # Search all small per-leg count combinations, keeping cost within the row budget.
-    for combo in itertools.product(*choices):
-        counts=[x[0] for x in combo]
-        rows=math.prod(counts)
-        if rows<=max(1,budget_rows):
-            score=(rows, sum(1 for n in counts if n==1), -sum(counts))
-            if best is None or score>best[0]: best=(score,[x[1] for x in combo],rows)
-    if best: return [[h["number"] for h in hs] for hs in best[1]],best[2]
-    # If even the smallest valid structure exceeds the requested ceiling, return a safe minimal system.
-    selected=[]
-    for i,opts in enumerate(choices): selected.append(opts[0][1])
-    return [[h["number"] for h in hs] for hs in selected],math.prod(max(1,len(x)) for x in selected)
+    """Build a probability-ranked system with 1–2 non-overbet spiks and a strict row ceiling."""
+    if not race_analyses or budget_rows < 1:
+        return [[] for _ in race_analyses], 0
+
+    # One best non-struken/non-grovt-överstreckad A/B horse per race is a spike candidate.
+    candidates=[]
+    for race_idx, horses in enumerate(race_analyses):
+        ordered=sorted(horses,key=lambda h:float(h.get("ai_pct",0)),reverse=True)
+        eligible=[h for h in ordered if not h.get("scratched") and not h.get("overbet")]
+        if eligible:
+            best=eligible[0]
+            candidates.append((race_idx,best))
+    candidates.sort(key=lambda item:float(item[1].get("ai_pct",0)),reverse=True)
+
+    # Try two spiks first, then one. This makes a 6-leg V64/192-row structure feasible
+    # (1×1×3×4×4×4 = 192) while retaining the strongest race favorites.
+    max_try=min(2,max(1,int(max_spikes)),len(candidates))
+    for spike_count in range(max_try,0,-1):
+        spike_map={idx:horse for idx,horse in candidates[:spike_count]}
+        per_race=[]
+        for idx,horses in enumerate(race_analyses):
+            ordered=sorted(horses,key=lambda h:float(h.get("ai_pct",0)),reverse=True)
+            if idx in spike_map:
+                per_race.append([(1,[spike_map[idx]])])
+                continue
+            eligible=[h for h in ordered if h.get("rank") in ("A","B") and not h.get("scratched") and not h.get("overbet")]
+            # Keep the best A/B runners, with 3–5 selections when the field permits.
+            options=[(n,eligible[:n]) for n in (3,4,5) if len(eligible)>=n]
+            if not options:
+                # Small/exceptional fields: use as many eligible runners as available.
+                fallback=[h for h in ordered if not h.get("scratched") and not h.get("overbet")]
+                n=min(3,len(fallback))
+                options=[(n,fallback[:n])] if n else [(0,[])]
+            per_race.append(options)
+
+        best=None
+        for combo in itertools.product(*per_race):
+            counts=[entry[0] for entry in combo]
+            if any(n<1 for n in counts):
+                continue
+            rows=math.prod(counts)
+            if rows>budget_rows:
+                continue
+            # Maximize budget use; on ties prefer fewer total selections and stronger AI-ranked picks.
+            quality=sum(sum(float(h.get("ai_pct",0)) for h in entry[1]) for entry in combo)
+            score=(rows,quality,-sum(counts))
+            if best is None or score>best[0]:
+                best=(score,[entry[1] for entry in combo],rows)
+        if best:
+            return [[int(h["number"]) for h in selected] for selected in best[1]],best[2]
+
+    # If even a one-spike/three-per-other-leg system exceeds budget, create the
+    # largest strictly affordable minimal selection; never return an over-budget coupon.
+    fallback=[]
+    for horses in race_analyses:
+        ordered=[h for h in sorted(horses,key=lambda h:float(h.get("ai_pct",0)),reverse=True) if not h.get("scratched")]
+        fallback.append(ordered)
+    # Greedily add selections only while the row product remains under the ceiling.
+    picks=[[h["number"]] if h else [] for h in fallback]
+    rows=math.prod(max(1,len(x)) for x in picks) if picks else 0
+    for i,ordered in enumerate(fallback):
+        for h in ordered[1:5]:
+            trial=[list(x) for x in picks]
+            if h["number"] not in trial[i]:
+                trial[i].append(h["number"])
+            trial_rows=math.prod(max(1,len(x)) for x in trial)
+            if trial_rows<=budget_rows:
+                picks=trial; rows=trial_rows
+    return picks,rows if rows<=budget_rows else 0
 
 
 def render_trav_tab():
@@ -433,7 +517,7 @@ def render_trav_tab():
     selected=st.selectbox("Välj omgång",range(len(relevant)),format_func=lambda i:labels[i],key="trav_game_choice")
     game=relevant[selected]; payload,error=atg_game_cached(game["id"])
     if error or not payload: st.warning("ATG:s startlista är tillfälligt otillgänglig: "+str(error or "tomt svar")); return
-    races=normalize_races(payload)
+    races=normalize_races(payload, product)
     if not races: st.warning("ATG-svaret innehöll inga identifierbara lopp."); return
     race_analyses=[analyse_horses(r["runners"],r["track"],date.fromisoformat(game["day"])) for r in races]
     if build_clicked or "trav_built_selections" not in st.session_state or st.session_state.get("trav_built_game")!=game["id"]:
@@ -454,7 +538,7 @@ def render_trav_tab():
             best=analysed[0] if analysed else None
             comment=f'💬 {best["name"]} toppar AI-rankingen med {best["ai_pct"]:.1f} %.' if best else "💬 Ingen analyserbar häst."
             st.markdown(f'<div class="atg-card"><div class="atg-card-top">AVD {idx+1} · {race["track"] or "Bana"} · {race.get("start_method") or "Distans ej angiven"} · Uttagna: {", ".join(map(str,sorted(chosen))) or "—"} &nbsp; <span class="{tag_cls}">{tag}</span></div><div>{comment}</div></div>',unsafe_allow_html=True)
-            cols=st.columns(16)
+            cols=st.columns([1]*15 + [1.7])
             for j in range(1,16):
                 h=next((x for x in analysed if x["number"]==j),None)
                 with cols[j-1]:
