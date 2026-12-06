@@ -215,6 +215,14 @@ def sf(v: Any, default: float = 0.) -> float:
         return default
 
 
+def parse_triplet(obj: dict, keys: tuple[str, str, str]):
+    """Read a 1/X/2 triplet from heterogeneous Svenska Spel JSON payloads."""
+    if not isinstance(obj, dict):
+        return None
+    values = (sf(obj.get(keys[0])), sf(obj.get(keys[1])), sf(obj.get(keys[2])))
+    return None if all(value <= 0 for value in values) else values
+
+
 def clean(v: Any) -> str:
     return re.sub(r"\s+", " ", str(v or "")).strip()
 
@@ -310,6 +318,28 @@ def atg_calendar_days(start_day: str):
 
 
 @st.cache_data(ttl=180, show_spinner=False)
+def atg_product_games(product: str, daystr: str):
+    """Fetch product-specific ATG games in addition to the calendar feed."""
+    payload, error = get_json(f"{ATG_BASE}/products/{product}")
+    if error or not payload:
+        return [], error
+    games=[]
+    for node in walk_dicts(payload):
+        gid=node.get("id") or node.get("gameId")
+        if not gid:
+            continue
+        name=clean(node.get("name") or node.get("productName") or product)
+        start=clean(node.get("startTime") or node.get("start") or node.get("date") or "")
+        track=node.get("track") or {}
+        if isinstance(track,dict): track=track.get("name","")
+        # Avoid treating arbitrary nested horse/race IDs as games.
+        if any(k in node for k in ("races", "gameType", "productName", "pool")) or "startTime" in node:
+            games.append({"id":str(gid),"name":name,"track":clean(track),"start":start,"day":daystr})
+    unique={g["id"]:g for g in games}
+    return list(unique.values()), None
+
+
+@st.cache_data(ttl=180, show_spinner=False)
 def atg_game_cached(game_id: str):
     return get_json(f"{ATG_BASE}/games/{game_id}")
 
@@ -369,6 +399,8 @@ def normalize_races(payload: Any, game_type: str = ""):
             if raw_odds is None:
                 raw_odds=s.get("odds") if s.get("odds") is not None else s.get("winOdds")
             odds=_atg_number(raw_odds,kind="odds")
+            if odds >= 99.0:
+                odds = 0.0
 
             raw_distribution=None
             # The selected streckspel's pool is authoritative when available.
@@ -431,76 +463,86 @@ def analyse_horses(runners: list[dict], track: str, day: date):
     return ranked
 
 
-def build_trav_selections(race_analyses:list[list[dict]], budget_rows:int, max_spikes:int=2):
-    """Build a probability-ranked system with 1–2 non-overbet spiks and a strict row ceiling."""
+def build_trav_selections(race_analyses: list[list[dict]], budget_rows: int, max_spikes: int = 2):
+    """Choose up to two strongest eligible spiks, then expand every other leg to 3–7 horses."""
     if not race_analyses or budget_rows < 1:
         return [[] for _ in race_analyses], 0
 
-    # One best non-struken/non-grovt-överstreckad A/B horse per race is a spike candidate.
-    candidates=[]
-    for race_idx, horses in enumerate(race_analyses):
-        ordered=sorted(horses,key=lambda h:float(h.get("ai_pct",0)),reverse=True)
-        eligible=[h for h in ordered if not h.get("scratched") and not h.get("overbet")]
-        if eligible:
-            best=eligible[0]
-            candidates.append((race_idx,best))
-    candidates.sort(key=lambda item:float(item[1].get("ai_pct",0)),reverse=True)
+    ordered_races = [
+        sorted((h for h in horses if not h.get("scratched")), key=lambda h: float(h.get("ai_pct", 0)), reverse=True)
+        for horses in race_analyses
+    ]
+    spike_candidates = []
+    fallback_candidates = []
+    for race_idx, horses in enumerate(ordered_races):
+        safe = [h for h in horses if not (float(h.get("market_pct_norm", 0)) >= 68.0 and float(h.get("ev", 0)) <= -10.0) and not h.get("overbet")]
+        if safe:
+            fallback_candidates.append((race_idx, safe[0]))
+        strict = [
+            h for h in safe
+            if h.get("rank") == "A"
+            and float(h.get("ai_pct", 0)) >= 42.0
+            and float(h.get("ev", 0)) >= -3.0
+        ]
+        if strict:
+            spike_candidates.append((race_idx, strict[0]))
+    # If probability thresholds yield no qualifying spik (e.g. a very even field),
+    # use the strongest non-overbet race favorites rather than silently making every leg a gardering.
+    if len(spike_candidates) < 2:
+        already={idx for idx,_ in spike_candidates}
+        spike_candidates.extend(item for item in fallback_candidates if item[0] not in already)
+    spike_candidates.sort(key=lambda item: (float(item[1].get("ai_pct", 0)), float(item[1].get("ev", 0))), reverse=True)
 
-    # Try two spiks first, then one. This makes a 6-leg V64/192-row structure feasible
-    # (1×1×3×4×4×4 = 192) while retaining the strongest race favorites.
-    max_try=min(2,max(1,int(max_spikes)),len(candidates))
-    for spike_count in range(max_try,0,-1):
-        spike_map={idx:horse for idx,horse in candidates[:spike_count]}
-        per_race=[]
-        for idx,horses in enumerate(race_analyses):
-            ordered=sorted(horses,key=lambda h:float(h.get("ai_pct",0)),reverse=True)
+    spike_counts = list(range(min(2, max(0, int(max_spikes)), len(spike_candidates)), 0, -1)) or [0]
+    best = None
+    for spike_count in spike_counts:
+        spike_map = {idx: horse for idx, horse in spike_candidates[:spike_count]}
+        leg_options = []
+        for idx, horses in enumerate(ordered_races):
             if idx in spike_map:
-                per_race.append([(1,[spike_map[idx]])])
+                leg_options.append([(1, [spike_map[idx]])])
                 continue
-            eligible=[h for h in ordered if h.get("rank") in ("A","B") and not h.get("scratched") and not h.get("overbet")]
-            # Keep the best A/B runners, with 3–5 selections when the field permits.
-            options=[(n,eligible[:n]) for n in (3,4,5) if len(eligible)>=n]
-            if not options:
-                # Small/exceptional fields: use as many eligible runners as available.
-                fallback=[h for h in ordered if not h.get("scratched") and not h.get("overbet")]
-                n=min(3,len(fallback))
-                options=[(n,fallback[:n])] if n else [(0,[])]
-            per_race.append(options)
+            eligible = [h for h in horses if not h.get("overbet")]
+            if len(eligible) < 3:
+                eligible = horses
+            options = [(n, eligible[:n]) for n in (3, 4, 5, 6, 7) if len(eligible) >= n]
+            if not options and eligible:
+                n = min(7, len(eligible))
+                options = [(n, eligible[:n])]
+            leg_options.append(options)
 
-        best=None
-        for combo in itertools.product(*per_race):
-            counts=[entry[0] for entry in combo]
-            if any(n<1 for n in counts):
+        if any(not opts for opts in leg_options):
+            continue
+        for combo in itertools.product(*leg_options):
+            counts = [entry[0] for entry in combo]
+            rows = math.prod(counts)
+            if rows > budget_rows:
                 continue
-            rows=math.prod(counts)
-            if rows>budget_rows:
-                continue
-            # Maximize budget use; on ties prefer fewer total selections and stronger AI-ranked picks.
-            quality=sum(sum(float(h.get("ai_pct",0)) for h in entry[1]) for entry in combo)
-            score=(rows,quality,-sum(counts))
-            if best is None or score>best[0]:
-                best=(score,[entry[1] for entry in combo],rows)
-        if best:
-            return [[int(h["number"]) for h in selected] for selected in best[1]],best[2]
+            quality = sum(
+                sum(float(h.get("ai_pct", 0)) for h in entry[1]) / max(1, entry[0])
+                for entry in combo
+            )
+            score = (rows, quality, spike_count, -sum(counts))
+            if best is None or score > best[0]:
+                best = (score, [entry[1] for entry in combo], rows)
+    if best:
+        return [[int(h["number"]) for h in selected] for selected in best[1]], best[2]
 
-    # If even a one-spike/three-per-other-leg system exceeds budget, create the
-    # largest strictly affordable minimal selection; never return an over-budget coupon.
-    fallback=[]
-    for horses in race_analyses:
-        ordered=[h for h in sorted(horses,key=lambda h:float(h.get("ai_pct",0)),reverse=True) if not h.get("scratched")]
-        fallback.append(ordered)
-    # Greedily add selections only while the row product remains under the ceiling.
-    picks=[[h["number"]] if h else [] for h in fallback]
-    rows=math.prod(max(1,len(x)) for x in picks) if picks else 0
-    for i,ordered in enumerate(fallback):
-        for h in ordered[1:5]:
-            trial=[list(x) for x in picks]
-            if h["number"] not in trial[i]:
-                trial[i].append(h["number"])
-            trial_rows=math.prod(max(1,len(x)) for x in trial)
-            if trial_rows<=budget_rows:
-                picks=trial; rows=trial_rows
-    return picks,rows if rows<=budget_rows else 0
+    picks = []
+    for horses in ordered_races:
+        picks.append([int(horses[0]["number"])] if horses else [])
+    if not picks or any(not leg for leg in picks):
+        return picks, 0
+    rows = 1
+    for i, horses in enumerate(ordered_races):
+        for h in horses[1:]:
+            trial = [list(x) for x in picks]
+            trial[i].append(int(h["number"]))
+            trial_rows = math.prod(len(x) for x in trial)
+            if trial_rows <= budget_rows:
+                picks = trial
+                rows = trial_rows
+    return picks, rows
 
 
 def render_trav_tab():
@@ -529,6 +571,13 @@ def render_trav_tab():
     if errors: st.warning("Vissa ATG-datum kunde inte hämtas: "+" | ".join(errors[:3]))
     games=[]
     for ds,payload in days: games.extend(calendar_games(payload,ds))
+    product_games, product_error = atg_product_games(product.lower(), day.isoformat())
+    if product_error:
+        st.caption(f"ATG produktlista ({product}) kunde inte hämtas; kalendern används: {product_error}")
+    games.extend(product_games)
+    # Also expose every known game form in the selector; an empty product feed is not fatal.
+    unique_games={g["id"]:g for g in games}
+    games=list(unique_games.values())
     relevant=[g for g in games if product.lower() in (g["name"]+" "+g["id"]).lower()]
     if not relevant: relevant=games
     if not relevant:
@@ -580,14 +629,18 @@ def render_trav_tab():
         st.markdown('<div class="receipt-box"><div class="receipt-hdr">🧾 SPELKVITTO</div></div>',unsafe_allow_html=True)
         st.markdown(f'<div class="kpi-card"><b>ANTAL RADER</b><h3>{row_count:,}</h3></div><div class="kpi-card"><b>TOTAL INSATS</b><h3>{actual_stake:.2f} kr</h3></div><div class="kpi-card"><b>VINSTGARANTI</b><h3>Ej garanterad</h3></div>',unsafe_allow_html=True)
         with st.popover("▣ Kopiera till ombud / Tillsammans",use_container_width=True): st.text_area("Kopierbar ATG-kupong",receipt,height=180,key="trav_receipt_copy")
-        st.download_button("↓ Spara .txt",receipt.encode("utf-8"),file_name=f"{product.lower()}_spel-ai-pro.txt",mime="text/plain",use_container_width=True)
         if st.button("✅ Markera som inlämnad",key="trav_submit",use_container_width=True):
             submit_bet("Trav",product,actual_stake,row_count,receipt,{"game_id":game["id"],"picks":selections}); st.success("Travkupongen sparad i submitted_bets.json.")
         with st.expander("📊 Hästanalys · A-B-C-rank & Poäng (1–3)"):
             st.caption("Sortering efter ai_pct: topp 2 A · 3p, plats 3–4 B · 2p, resterande C · 1p. Strukna markeras STR.")
+            summary_rows=[]
             for i,analys in enumerate(race_analyses):
-                st.markdown(f"**Avdelning {i+1}**")
-                st.dataframe(pd.DataFrame([{"Nr":h["number"],"Häst":h["name"],"Kusk":h["driver"],"Odds":h["odds"],"Streck %":round(h["market_pct_norm"],1),"AI %":round(h["ai_pct"],1),"EV %":round(h["ev"],1),"Rank":h["rank"],"Poäng":h["points"]} for h in analys]),use_container_width=True,hide_index=True)
+                groups={rank:[] for rank in ("A","B","C")}
+                for h in analys:
+                    if h["rank"] in groups:
+                        groups[h["rank"]].append(f'{h["number"]} {h["name"]} ({h["points"]}p)')
+                summary_rows.append({"Avd":f"Avd {i+1}","A (3p)":", ".join(groups["A"]),"B (2p)":", ".join(groups["B"]),"C (1p)":", ".join(groups["C"][:8]) + (" …" if len(groups["C"])>8 else "")})
+            st.dataframe(pd.DataFrame(summary_rows),use_container_width=True,hide_index=True)
 
 
 # ------------------------------ football --------------------------------------
@@ -997,6 +1050,91 @@ def build_official_family_rows(name:str,selections:list[str],analyses:list[dict]
     return rows,ukey
 
 
+def auto_fill_football_selections(analyses: list[dict], model: str, target_rows: int = 192) -> list[str]:
+    """AI-led auto-fill with overbet protection and row-budget-aware coverage."""
+    n = len(analyses)
+    if not n:
+        return []
+
+    def safe_rank(i):
+        a = analyses[i]
+        over = a.get("overbet", [False, False, False])
+        allowed = [j for j in range(3) if not over[j]] or list(range(3))
+        return sorted(allowed, key=lambda j: (float(a["prob"][j]), float(a["value_vs_folk"][j])), reverse=True)
+
+    confidence = []
+    for i, a in enumerate(analyses):
+        ranked = safe_rank(i)
+        confidence.append((float(a["prob"][ranked[0]] - a["prob"][ranked[1]]) if len(ranked)>1 else 1.0, i, ranked))
+
+    # Fixed 4-6-3 architecture: exactly 3 singles, 4 full and 6 half covers.
+    if model.startswith(("Jokersystemet", "Reducera Fritt")):
+        if n != 13:
+            raise ValueError("Jokersystemet 4-6-3 kräver 13 matcher.")
+        safe = sorted(confidence, key=lambda x:x[0], reverse=True)
+        singles = {x[1] for x in safe[:3]}
+        remaining = [x for x in confidence if x[1] not in singles]
+        full = {x[1] for x in sorted(remaining, key=lambda x:x[0])[:4]}
+        result=[]
+        for i,a in enumerate(analyses):
+            ranked=safe_rank(i)
+            if i in singles:
+                result.append("1X2"[ranked[0]])
+            elif i in full:
+                result.append("1X2")
+            else:
+                result.append("".join(sorted(["1X2"[j] for j in ranked[:2]],key="1X2".index)))
+        return result
+
+    # Topptipset 16 rows: four singles and four halves.
+    if model.startswith("Topptipset"):
+        if n != 8:
+            raise ValueError("Topptipset Reducerat kräver 8 matcher.")
+        strongest=sorted(confidence,key=lambda x:x[0],reverse=True)
+        singles={x[1] for x in strongest[:4]}
+        return [
+            "1X2"[safe_rank(i)[0]] if i in singles else
+            "".join(sorted(["1X2"[j] for j in safe_rank(i)[:2]],key="1X2".index))
+            for i in range(n)
+        ]
+
+    # Official family systems require exact full/half counts from their published family spec.
+    if model in R_SYSTEMS or model in U_SYSTEMS:
+        meta=(R_SYSTEMS if model in R_SYSTEMS else U_SYSTEMS)[model]
+        full_n,half_n=meta[0],meta[1]
+        if full_n+half_n>n:
+            raise ValueError(f"{model}: systemstorleken passar inte antalet matcher ({n}).")
+        ordered=sorted(confidence,key=lambda x:x[0])
+        full={x[1] for x in ordered[:full_n]}
+        remaining=[x for x in confidence if x[1] not in full]
+        singles={x[1] for x in sorted(remaining,key=lambda x:x[0],reverse=True)[:max(0,n-full_n-half_n)]}
+        result=[]
+        for i in range(n):
+            ranked=safe_rank(i)
+            if i in full: result.append("1X2")
+            elif i in singles: result.append("1X2"[ranked[0]])
+            else: result.append("".join(sorted(["1X2"[j] for j in ranked[:2]],key="1X2".index)))
+        return result
+
+    # Standard / mathematical: start with best safe singles and expand the least certain
+    # matches by one sign at a time while the row product remains within the entered budget.
+    target_rows=max(1,int(target_rows))
+    result=["1X2"[safe_rank(i)[0]] for i in range(n)]
+    row_count=1
+    # Expand matches with the lowest confidence gap first; add a third outcome only if affordable.
+    for _,i,_ in sorted(confidence,key=lambda x:x[0]):
+        ranked=safe_rank(i)
+        for size in (2,3):
+            if size>len(ranked): continue
+            current_size=len(result[i])
+            if size<=current_size: continue
+            multiplier=size/current_size
+            if row_count*multiplier<=target_rows:
+                result[i]="".join(sorted(["1X2"[j] for j in ranked[:size]],key="1X2".index))
+                row_count=int(row_count*multiplier)
+    return result
+
+
 def render_football_tab():
     st.markdown("### ⚽ Fotboll · Svenska Spel")
     init_shared_date()
@@ -1011,16 +1149,14 @@ def render_football_tab():
     draws,error,source=fetch_svenska_spel_draws(product)
     available=[d for d in draws if d.get("matches")]
     day_string=selected_day.isoformat() if isinstance(selected_day,date) else str(selected_day)
-    day_draws=[d for d in available if not d.get("draw_date") or d.get("draw_date")==day_string]
-    # Keep the selected date's draws first; if API dates are unavailable, don't silently discard them.
-    visible_draws=day_draws
-    if not visible_draws and any(not d.get("draw_date") for d in available):
-        visible_draws=[d for d in available if not d.get("draw_date")]
+    # Show every returned draw; selected date is only a shared calendar context, never a filter.
+    visible_draws=sorted(available,key=lambda d:(0 if any(token in str(d.get("draw_state","")).casefold() for token in ("open","active","upcoming","öppen","kommande","pågående")) else 1, d.get("draw_date") or "9999-99-99", d.get("stop_time") or "99:99"))
 
     top=st.columns([1.0,1.05,1.75,1.65,0.9,0.9,1.2])
     with top[0]:
         prepare_date_widget("fb_date")
         st.date_input("Datum",key="fb_date",on_change=sync_shared_date_from_widget,args=("fb_date",))
+        selected_day = st.session_state["shared_date"]
     with top[1]:
         product_name=st.selectbox("Spel",list(FOOTBALL_PRODUCTS),index=list(FOOTBALL_PRODUCTS).index(product_name),key="fb_product")
     # Product may have changed through the widget during this rerun; reload the matching cached data.
@@ -1030,8 +1166,7 @@ def render_football_tab():
         available=[d for d in draws if d.get("matches")]
         selected_day=st.session_state["shared_date"]
         day_string=selected_day.isoformat() if isinstance(selected_day,date) else str(selected_day)
-        day_draws=[d for d in available if not d.get("draw_date") or d.get("draw_date")==day_string]
-        visible_draws=day_draws or [d for d in available if not d.get("draw_date")]
+        visible_draws=sorted(available,key=lambda d:(0 if any(token in str(d.get("draw_state","")).casefold() for token in ("open","active","upcoming","öppen","kommande","pågående")) else 1, d.get("draw_date") or "9999-99-99", d.get("stop_time") or "99:99"))
         st.session_state["_fb_last_product"]=product
     with top[2]:
         if visible_draws:
@@ -1049,6 +1184,7 @@ def render_football_tab():
         st.number_input("Antal rader",min_value=0,step=1,key="fb_budget_rows",on_change=lambda:st.session_state.update(fb_budget_stake=round(st.session_state.fb_budget_rows*FOOTBALL_ROW_PRICE,2)))
     with top[6]:
         build_clicked=st.button("⚙ Bygg system",type="primary",key="fb_build",use_container_width=True)
+        auto_fill_clicked=st.button("⚙ Auto-fyll kupong",key="fb_auto_fill",use_container_width=True)
         if st.button("↻ Uppdatera omgångar",key="fb_refresh_draws",use_container_width=True):
             st.cache_data.clear()
             try:
@@ -1085,7 +1221,11 @@ def render_football_tab():
         key=f"fb_selection_{product}_{draw['draw_number']}_{i}"
         if key not in st.session_state: st.session_state[key]=default_selections[i] if i<len(default_selections) else "1X2"
         selections.append(st.session_state[key])
-    if build_clicked:
+    if auto_fill_clicked or build_clicked:
+        auto_selections=auto_fill_football_selections(analyses,model,target_rows)
+        for i,value in enumerate(auto_selections):
+            st.session_state[f"fb_selection_{product}_{draw['draw_number']}_{i}"]=value
+        selections=auto_selections
         st.session_state["fb_last_build_token"]=datetime.now().isoformat()
     st.session_state["active_sport_analysis"]={"product":product_name,"draw":draw,"matches":matches,"analyses":analyses,"selections":selections,"model":model}
 
@@ -1171,24 +1311,155 @@ def fetch_kambi(sport:str):
     return get_json(url,{"lang":"sv_SE","market":"SE","client_id":"2","channel_id":"1","includeParticipants":"true","useCombined":"true","useCombinedLive":"true"})
 
 
+def _kambi_decimal_odds(value: Any) -> float:
+    number=sf(value,0.0)
+    if number>100: number/=1000.0
+    elif number>40: number/=100.0
+    return number if number>1.0 and number<100 else 0.0
+
+
+def _kambi_event_markets(event: dict, sport_label: str) -> dict:
+    offers=event.get("betOffers") or event.get("markets") or []
+    if isinstance(offers,dict): offers=list(offers.values())
+    one_x_two={}; totals={}
+    for offer in offers if isinstance(offers,list) else []:
+        if not isinstance(offer,dict): continue
+        criterion=offer.get("criterion") or {}
+        market_name=clean(criterion.get("label") or offer.get("label") or offer.get("name")).lower()
+        outcomes=offer.get("outcomes") or []
+        parsed=[]
+        for outcome in outcomes:
+            if not isinstance(outcome,dict): continue
+            label=clean(outcome.get("label") or outcome.get("name") or "").lower()
+            odds=_kambi_decimal_odds(outcome.get("odds") or outcome.get("decimalOdds"))
+            if label and odds>1: parsed.append((label,odds))
+        if not parsed: continue
+        if any(x in market_name for x in ("1x2","match winner","moneyline","match result","vinnare")):
+            for label,odd in parsed:
+                if label in ("1","home","hemmalag"): one_x_two["1"]=odd
+                elif label in ("x","draw","oavgjort"): one_x_two["X"]=odd
+                elif label in ("2","away","bortalag"): one_x_two["2"]=odd
+        if any(x in market_name for x in ("over/under","total goals","totals","mål över/under","total points")):
+            target_line="5.5" if sport_label.lower()=="hockey" else "2.5"
+            line_text=(market_name+" "+" ".join(label for label,_ in parsed)).replace(",",".")
+            found_lines=re.findall(r"(?:^|\D)(\d+\.\d)(?:\D|$)",line_text)
+            if found_lines and target_line not in found_lines:
+                continue
+            for label,odd in parsed:
+                if "over" in label or "över" in label: totals["over"]=odd
+                elif "under" in label: totals["under"]=odd
+    # Fallback: search offer labels/outcomes even when Kambi's criterion label differs.
+    return {"odds_1x2":[one_x_two.get(k,0.0) for k in ("1","X","2")],"over_odds":totals.get("over",0.0),"under_odds":totals.get("under",0.0)}
+
+
 def parse_kambi(payload:Any,sport_label:str):
     events=[]
     for node in walk_dicts(payload or {}):
-        if "event" in node and isinstance(node["event"],dict):events.append(node["event"])
-        elif "eventId" in node and ("homeName" in node or "name" in node):events.append(node)
+        if "event" in node and isinstance(node["event"],dict):
+            event=dict(node["event"])
+            if not event.get("betOffers") and node.get("betOffers"):
+                event["betOffers"]=node.get("betOffers")
+            events.append(event)
+        elif "eventId" in node and ("homeName" in node or "name" in node): events.append(node)
     out=[];seen=set()
     for e in events:
         name=clean(e.get("name") or e.get("englishName"));lower=name.lower()
-        if any(x in lower for x in ("esport","e-sport","virtual","2x4min","2x6min")):continue
+        if any(x in lower for x in ("esport","e-sport","virtual","2x4min","2x6min")): continue
         eid=str(e.get("id") or e.get("eventId") or name)
-        if eid in seen:continue
+        if eid in seen: continue
         seen.add(eid)
         participants=e.get("participants") or []
-        home=next((clean(p.get("name")) for p in participants if p.get("participantId")==1),"")
-        away=next((clean(p.get("name")) for p in participants if p.get("participantId")==2),"")
-        if not home and " - " in name:home,away=[x.strip() for x in name.split(" - ",1)]
-        out.append({"id":eid,"name":name or f"{home} – {away}","home":home,"away":away,"start":e.get("start"),"raw":e})
+        home=next((clean(p.get("name")) for p in participants if str(p.get("participantId")) in ("1","home")),clean(e.get("homeName")))
+        away=next((clean(p.get("name")) for p in participants if str(p.get("participantId")) in ("2","away")),clean(e.get("awayName")))
+        if not home and " - " in name: home,away=[x.strip() for x in name.split(" - ",1)]
+        markets=_kambi_event_markets(e,sport_label)
+        out.append({"id":eid,"name":name or f"{home} – {away}","home":home,"away":away,"start":e.get("start"),"odds_1x2":markets["odds_1x2"],"over_odds":markets["over_odds"],"under_odds":markets["under_odds"],"raw":e})
     return out
+
+
+def kambi_six_outcomes(match: dict, sport: str):
+    odds=match.get("odds_1x2") or [0,0,0]
+    valid=[x for x in odds if x>1]
+    if len(valid)==3:
+        implied=norm_probs([1/x for x in odds])
+    else:
+        implied=np.array([.43,.27,.30])
+    over=match.get("over_odds",0); under=match.get("under_odds",0)
+    if over>1 and under>1:
+        p_over=float(norm_probs([1/over,1/under])[0])
+    else:
+        # Explicit fallback prior; do not pretend this is bookmaker-derived.
+        p_over=.52 if sport=="Fotboll" else .50
+    if sport=="Hockey":
+        # Modest empty-net uplift is a scenario adjustment, not an observed market price.
+        p_over=min(.95,p_over+.015)
+    p_under=1-p_over
+    probs=[];labels=[];evs=[];estimated_odds=[]
+    for i,sign in enumerate(("1","X","2")):
+        for total,pt in (("Ö",p_over),("U",p_under)):
+            prob=float(implied[i]*pt)
+            # Joint odds are an independence approximation; EV is shown only when both markets exist.
+            joint_odd=(odds[i]*(over if total=="Ö" else under)) if odds[i]>1 and (over if total=="Ö" else under)>1 else 0
+            ev=(prob*joint_odd-1)*100 if joint_odd>1 else None
+            labels.append(sign+total);probs.append(prob);estimated_odds.append(joint_odd);evs.append(ev)
+    return {"labels":labels,"prob":probs,"odds":estimated_odds,"ev":evs,"market_available":len(valid)==3 and over>1 and under>1,"p_over":p_over,"result_prob":implied.tolist()}
+
+
+def beam_coupon(match_models: list[dict], row_budget: int, max_xo: int, beam_width: int = 1000):
+    """Beam search over 1–3 selected 1X2/total outcomes per match under a strict row cap."""
+    if not match_models or row_budget < 1:
+        return [[] for _ in match_models], 0
+    # State: selected outcome-index lists, row product, cumulative log coverage, XÖ count.
+    beam=[([],1,0.0,0)]
+    for model in match_models:
+        expanded=[]
+        labels=model["labels"]; probs=model["prob"]
+        allowed=list(range(6))
+        # Gambling Cabin discipline: on a heavy 1/2 favorite, prefer the under outcome.
+        result_probs=model.get("result_prob",[.43,.27,.30])
+        favorite=int(np.argmax(result_probs))
+        if result_probs[favorite]>=.55:
+            favored_over={0:"1Ö",2:"2Ö"}.get(favorite)
+            if favored_over in labels:
+                allowed=[j for j in allowed if labels[j]!=favored_over]
+        # XU is retained only when the model has positive estimated EV.
+        for j,label in enumerate(labels):
+            if label=="XU" and (model["ev"][j] is None or model["ev"][j]<=0):
+                if j in allowed: allowed.remove(j)
+        for picks,rows,log_score,xo_count in beam:
+            for size in (1,2,3):
+                for subset in itertools.combinations(allowed,size):
+                    new_xo=xo_count + sum(labels[j]=="XÖ" for j in subset)
+                    if new_xo>max_xo:
+                        continue
+                    new_rows=rows*size
+                    if new_rows>row_budget:
+                        continue
+                    coverage=min(.999999,sum(float(probs[j]) for j in subset))
+                    score=log_score+math.log(max(coverage,1e-9))
+                    expanded.append((picks+[list(subset)],new_rows,score,new_xo))
+        if not expanded:
+            return [[] for _ in match_models],0
+        # Keep diversity across row counts, then favor model coverage. Budget use is primary.
+        expanded.sort(key=lambda state:(state[1],state[2],-state[3]),reverse=True)
+        beam=expanded[:beam_width]
+    best=max(beam,key=lambda state:(state[1],state[2],-state[3]))
+    picks,rows,_,_=best
+    return [[match_models[i]["labels"][j] for j in chosen] for i,chosen in enumerate(picks)],rows
+
+
+def parse_atg_coupon_text(text: str, matches: list[dict]) -> dict:
+    """Extract team-line percentage hints from pasted ATG coupon text and match by names."""
+    parsed={}
+    for line in (text or "").splitlines():
+        pct=re.findall(r"(\d{1,3}(?:[,.]\d{1,2})?)\s*%",line)
+        if not pct: continue
+        lower=line.casefold()
+        for idx,m in enumerate(matches):
+            if m.get("home","").casefold() in lower and m.get("away","").casefold() in lower:
+                vals=[sf(x) for x in pct[:3]]
+                if len(vals)==3: parsed[idx]=exact_percentages(vals)
+    return parsed
 
 
 def empty_net_adjusted_total(base_expected_goals: float, trailing_empty_net_factor: float = 0.12) -> float:
@@ -1198,81 +1469,169 @@ def empty_net_adjusted_total(base_expected_goals: float, trailing_empty_net_fact
 
 def render_daily_big_tab():
     st.markdown("### 🏒⚽ Daily 5 & Big 9 · Kambi")
+    with st.expander("📋 Klistra in exakt kupong från ATG.se (Ctrl + V)",expanded=False):
+        pasted=st.text_area("Klistra in kupongtext inklusive streckprocent (%)",height=130,key="kambi_pasted_coupon")
     sport=st.radio("Sport",["Fotboll","Hockey"],horizontal=True,key="kambi_sport")
     slug="football" if sport=="Fotboll" else "ice_hockey"
-    if sport == "Hockey":
-        espn_hockey, espn_hockey_error = fetch_espn_scoreboard("hockey")
-        if espn_hockey_error:
-            st.caption("ESPN NHL-data ej tillgänglig just nu; Kambi-hämtningen fortsätter ändå.")
-        else:
-            st.caption("ESPN NHL scoreboard ansluten som kompletterande hockeykontext. Empty-net-justering är en separat scenariofaktor.")
+    if sport=="Hockey":
+        espn_hockey,espn_hockey_error=fetch_espn_scoreboard("hockey")
+        st.caption("ESPN NHL-data används endast som kompletterande kontext." if not espn_hockey_error else "ESPN NHL-data saknas; Kambi-marknaderna används där de finns.")
     payload,error=fetch_kambi(slug)
-    if error:st.warning("Kambi-utbudet kunde inte hämtas: "+error)
+    if error: st.warning("Kambi-utbudet kunde inte hämtas: "+error)
     matches=parse_kambi(payload,sport) if payload else []
-    if not matches:st.info("Inga matcher kunde identifieras just nu. Kambi-data laddas om automatiskt efter cacheperioden.");return
+    if not matches:
+        st.info("Inga matcher kunde identifieras just nu. Kambi-hämtningen försöker igen efter cacheperioden.")
+        return
     kind=st.selectbox("Kupongtyp",["Daily 5 Fotboll","Daily 5 Hockey","Nya Big 9 Fotboll"] if sport=="Fotboll" else ["Daily 5 Hockey"],key="kambi_type")
     count=9 if kind.startswith("Nya Big") else 5
     indices=st.multiselect("Välj matcher",range(len(matches)),default=list(range(min(count,len(matches)))),format_func=lambda i:matches[i]["name"],key="kambi_selected")
-    stake=st.number_input("Insats (kr)",min_value=0.0,value=50.0,step=1.0,key="kambi_stake")
-    st.dataframe(pd.DataFrame([{"Match":matches[i]["name"],"Start":matches[i]["start"]} for i in indices]),use_container_width=True,hide_index=True)
-    if st.button("✅ Markera som inlämnad",key="kambi_submit"):
-        desc="\n".join(matches[i]["name"] for i in indices);submit_bet("ATG Sport",kind,stake,len(indices),desc,{"matches":[matches[i] for i in indices]});st.success("Kupongen sparad.")
+    row_price=.5 if kind.startswith("Nya Big") else 1.0
+    if "kambi_stake" not in st.session_state: st.session_state["kambi_stake"]=50.0
+    if "kambi_rows" not in st.session_state: st.session_state["kambi_rows"]=int(50.0/row_price)
+    if st.session_state.get("_kambi_row_price") != row_price:
+        st.session_state["kambi_rows"]=int(float(st.session_state["kambi_stake"])/row_price)
+        st.session_state["_kambi_row_price"]=row_price
+    def _kambi_stake_changed():
+        st.session_state["kambi_rows"]=int(float(st.session_state["kambi_stake"])/row_price)
+    def _kambi_rows_changed():
+        st.session_state["kambi_stake"]=round(int(st.session_state["kambi_rows"])*row_price,2)
+    stake_col,row_col=st.columns(2)
+    with stake_col: stake=st.number_input("Insats (kr)",min_value=0.0,step=1.0,key="kambi_stake",on_change=_kambi_stake_changed)
+    with row_col: max_rows=st.number_input("Antal rader",min_value=0,step=1,key="kambi_rows",on_change=_kambi_rows_changed)
+    row_budget=min(int(stake/row_price),int(max_rows)) if row_price else 0
+    if len(indices)>count: indices=indices[:count]
+    selected_matches=[matches[i] for i in indices]
+    models=[kambi_six_outcomes(m,sport) for m in selected_matches]
+    pasted_shares=parse_atg_coupon_text(pasted,selected_matches)
+    for i,shares in pasted_shares.items():
+        # ATG pool shares are a small reference blend; Kambi prices remain the odds source.
+        models[i]["atg_shares"]=shares
+        share_probs=norm_probs(shares)
+        adjusted=[]
+        for j,label in enumerate(models[i]["labels"]):
+            result_index=("1","X","2").index(label[0])
+            total_prob=models[i]["p_over"] if label.endswith("Ö") else 1-models[i]["p_over"]
+            crowd_joint=float(share_probs[result_index]*total_prob)
+            adjusted.append(.85*float(models[i]["prob"][j])+.15*crowd_joint)
+        models[i]["prob"]=norm_probs(adjusted).tolist()
+    max_xo=1 if kind.startswith("Daily 5") else 2
+    selections,rows=beam_coupon(models,row_budget,max_xo)
+    actual_stake=rows*row_price
+    st.caption(f"Radpris {row_price:.2f} kr · budgettak {row_budget:,} rader · beräknad kupong {rows:,} rader / {actual_stake:.2f} kr")
+    left,right=st.columns([2.0,1.0])
+    receipt_lines=[f"{kind} · {sport}",f"{rows} rader × {row_price:.2f} kr = {actual_stake:.2f} kr"]
+    with left:
+        for i,(m,model,picks) in enumerate(zip(selected_matches,models,selections),1):
+            lines=[]
+            for j,label in enumerate(model["labels"]):
+                odds=model["odds"][j]; ev=model["ev"][j]
+                if label in picks:
+                    lines.append(f"<span class='sign-on'>{label}</span>")
+                else:
+                    lines.append(f"<span class='sign-off'>{label}</span>")
+                evtext=(f"EV {ev:+.1f}%" if ev is not None else "EV saknas")
+                lines.append(f"<small>{odds:.2f} · {evtext}</small>")
+            shares=model.get("atg_shares")
+            share_text=f" · ATG-streck {shares[0]}-{shares[1]}-{shares[2]}%" if shares else ""
+            st.markdown(f"<div class='match-card'><b>{i}. {m['home']} – {m['away']}</b><div class='muted'>1X2 {m['odds_1x2']} · Ö/U {m['over_odds'] or '—'}/{m['under_odds'] or '—'}{share_text}</div><div style='display:flex;gap:6px;flex-wrap:wrap;margin-top:8px'>{' '.join(lines)}</div><div class='muted'>Valda: {', '.join(picks)} · P(Ö) {model['p_over']*100:.1f}%</div></div>",unsafe_allow_html=True)
+            receipt_lines.append(f"{i}. {m['name']}: {', '.join(picks)}")
+    summary="\n".join(receipt_lines)
+    with right:
+        st.markdown('<div class="receipt-box"><div class="receipt-hdr">🧾 SPELKVITTO</div></div>',unsafe_allow_html=True)
+        st.markdown(f'<div class="kpi-card"><b>ANTAL RADER</b><h3>{rows:,}</h3></div><div class="kpi-card"><b>TOTAL INSATS</b><h3>{actual_stake:.2f} kr</h3></div><div class="kpi-card"><b>RADPRIS</b><h3>{row_price:.2f} kr</h3></div>',unsafe_allow_html=True)
+        with st.popover("▣ Kopiera kupong",use_container_width=True): st.text_area("Kupongtext",summary,height=180,key="kambi_receipt")
+        if st.button("✅ Markera som inlämnad",key="kambi_submit",disabled=not selected_matches or rows<1):
+            submit_bet("ATG Sport",kind,actual_stake,rows,summary,{"matches":[m["id"] for m in selected_matches],"selections":selections,"row_price":row_price})
+            st.success("Kupongen sparad i submitted_bets.json.")
+    if not all(m["market_available"] for m in models):
+        st.caption("Obs: där Kambi saknar antingen 1X2- eller Ö/U-odds visas en neutral sannolikhetsprior. EV redovisas då som saknas; kombinationsoddsen är en oberoende approximation där båda marknaderna finns.")
 
 # ------------------------------ single games ----------------------------------
 def render_single_bets_tab():
     st.markdown("### 🎯 DD/LD & Enloppsspel")
-    st.caption("Aktiv analys från vald trav-/sportomgång används där den finns. Kelly är beslutsstöd, inte garanti.")
+    st.caption("Förslagen använder aktiv Trav- och Sportanalys. Spelvärden är modellskattningar; marknadsodds måste finnas för verifierat EV.")
     active_trav=st.session_state.get("active_trav_analysis")
     active_sport=st.session_state.get("active_sport_analysis")
-    if active_trav:
-        st.markdown(f"**Aktiv travomgång:** {active_trav['product']} · {active_trav['game'].get('track','')}")
-        picks=active_trav.get("selections",[])
-        st.caption("Uttagna hästar: "+" | ".join(f"Avd {i+1}: {','.join(map(str,x))}" for i,x in enumerate(picks)))
-        with st.expander("DD/LD och kombinationsunderlag från aktiv travanalys"):
-            for i,hs in enumerate(active_trav.get("analyses",[])):
-                top=next((h for h in hs if not h.get("scratched")),None)
-                if top: st.write(f"Avd {i+1}: {top['number']} {top['name']} · AI {top['ai_pct']:.1f}% · EV {top['ev']:+.1f}%")
-    if active_sport:
-        st.markdown(f"**Aktiv sportomgång:** {active_sport['product']} · {active_sport['draw'].get('draw_number','')}")
-        with st.expander("Aktiva sportspel · 1/4 Kelly-underlag"):
-            for m,a in zip(active_sport.get("matches",[]),active_sport.get("analyses",[])):
-                best=max(range(3),key=lambda j:a['prob'][j]); sign=('1','X','2')[best]
-                st.write(f"{m['home']} – {m['away']}: {sign} · AI {a['pct'][best]}% · EV {a['ev'][best]:+.1f}%")
-    if active_trav:
-        st.markdown("#### Aktiva travförslag från AI-analysen")
-        top_horses=[]
-        for avd,hs in enumerate(active_trav.get("analyses",[]),1):
-            selected_numbers=set(active_trav.get("selections",[])[avd-1] if avd-1<len(active_trav.get("selections",[])) else [])
-            candidates=[h for h in hs if not h.get("scratched") and (not selected_numbers or h["number"] in selected_numbers)]
-            if candidates: top_horses.append((avd,candidates[0]))
-        if top_horses:
-            st.dataframe(pd.DataFrame([{"Avd":i,"Häst":h["name"],"Nr":h["number"],"AI %":round(h["ai_pct"],1),"Odds":h["odds"],"EV %":round(h["ev"],1)} for i,h in top_horses]),use_container_width=True,hide_index=True)
-            if len(top_horses)>=2:
-                st.caption("DD/LD-kandidat: "+" + ".join(f"Avd {i}: {h['number']} {h['name']}" for i,h in top_horses[:2]))
-            st.caption("Top7/Trio/Tvilling/Komb: underlaget är rankat från samma aktiva A-B-C-analys. Exakta spelpriser/utdelningsodds måste hämtas från respektive ATG-marknad innan EV kan räknas.")
-    if active_sport:
-        positive=[]
-        for m,a in zip(active_sport.get("matches",[]),active_sport.get("analyses",[])):
-            j=max(range(3),key=lambda k:a["prob"][k]); odd=a["odds"][j]
-            if odd>1 and a["ev"][j]>0:
-                prob=float(a["prob"][j]); kelly=max(0,(prob*odd-1)/(odd-1)); quarter=st.session_state.get("single_bankroll",500.0)*kelly*.25
-                positive.append({"Match":f"{m['home']} – {m['away']}","Tecken":("1","X","2")[j],"AI %":a["pct"][j],"Odds":odd,"EV %":round(a["ev"][j],1),"1/4 Kelly kr":round(quarter,2)})
-        if positive:
-            st.markdown("#### Sport · positiva EV+-singlar")
-            st.dataframe(pd.DataFrame(positive),use_container_width=True,hide_index=True)
+    left,right=st.columns([1.25,1.0])
+    with left:
+        st.markdown('<div class="atg-hdr">🐎 TRAV · DD / LD / TOP7 / TRIO</div>',unsafe_allow_html=True)
+        if active_trav and active_trav.get("analyses"):
+            analyses=active_trav["analyses"]; selections=active_trav.get("selections",[])
+            st.markdown('<div class="atg-card"><div class="atg-card-top">DD / LD · två sista avdelningarna</div>',unsafe_allow_html=True)
+            last=analyses[-2:] if len(analyses)>=2 else analyses
+            for offset,hs in enumerate(last):
+                avd=len(analyses)-len(last)+offset+1
+                chosen=set(selections[avd-1] if avd-1<len(selections) else [])
+                picks=[h for h in hs if not h.get("scratched") and (not chosen or h["number"] in chosen)]
+                picks=sorted(picks,key=lambda h:h.get("ai_pct",0),reverse=True)[:4]
+                st.write(f"Avd {avd}: "+(" · ".join(f"{h['number']} {h['name']} ({h['ai_pct']:.1f}%)" for h in picks) if picks else "Saknar hästdata"))
+            dd_rows=math.prod(max(1,len([h for h in hs if not h.get("scratched") and (not selections[-2+i] or h["number"] in selections[-2+i])])) for i,hs in enumerate(last))
+            dd_stake=st.number_input("DD/LD · Insats per rad (kr)",min_value=0.0,value=1.0,step=.5,key="single_dd_price")
+            st.caption(f"Kombinationer i underlaget: {dd_rows} · beräknad insats {dd_rows*dd_stake:.2f} kr (utdelningsodds ej tillgängliga)")
+            if st.button("Registrera DD/LD-underlag",key="single_dd_submit"):
+                submit_bet("Trav","DD/LD",dd_rows*dd_stake,dd_rows,"Aktivt DD/LD-underlag",{"selections":selections[-2:]})
+            st.markdown('</div>',unsafe_allow_html=True)
+
+            st.markdown('<div class="atg-card"><div class="atg-card-top">TOP7 · rankade hästar i bästa loppet</div>',unsafe_allow_html=True)
+            valid_races=[(i+1,sorted([h for h in hs if not h.get("scratched")],key=lambda h:h["ai_pct"],reverse=True)) for i,hs in enumerate(analyses) if any(not h.get("scratched") for h in hs)]
+            top7_race=max(valid_races,key=lambda item:item[1][0]["ai_pct"]) if valid_races else None
+            top7_horses=top7_race[1][:7] if top7_race else []
+            if top7_horses:
+                st.write(f"Valt lopp: Avd {top7_race[0]}")
+                st.write(f"1:a-spik: #{top7_horses[0]['number']} {top7_horses[0]['name']}")
+                st.write("2:a–3:e: "+" · ".join(f"#{h['number']} {h['name']}" for h in top7_horses[1:3]))
+                st.write("4:e–7:e: "+" · ".join(f"#{h['number']} {h['name']}" for h in top7_horses[3:7]))
+            st.caption("Top7 är ett rankningsunderlag från en avdelning; officiella ATG-marknadsrader/utdelningsodds måste verifieras separat.")
+            st.markdown('</div>',unsafe_allow_html=True)
+
+            st.markdown('<div class="atg-card"><div class="atg-card-top">TRIO · 1:a + 3 motbud</div>',unsafe_allow_html=True)
+            if top7_horses:
+                first=top7_horses[0]; opponents=top7_horses[1:4]
+                st.write(f"1:a: #{first['number']} {first['name']}")
+                st.write("Motbud: "+(" · ".join(f"#{h['number']} {h['name']}" for h in opponents) if opponents else "Saknas"))
+                trio_orders = list(itertools.permutations([h["number"] for h in opponents], 2)) if len(opponents) >= 3 else []
+                if trio_orders:
+                    spike_number = top7_horses[0]["number"]
+                    st.write("Sex kombinationer: " + " · ".join(f'{spike_number}-{second}-{third}' for second, third in trio_orders))
+                st.caption("Kombinationsunderlag: spiken först och två av tre motbud i ordnad följd. ATG:s aktuella Trio-pris behöver kontrolleras separat.")
+            st.markdown('</div>',unsafe_allow_html=True)
+
+            st.markdown('<div class="atg-card"><div class="atg-card-top">VINNARE / PLATS · EV+</div>',unsafe_allow_html=True)
+            value_horses=[h for hs in analyses for h in hs if not h.get("scratched") and h.get("odds",0)>1 and h.get("ev",-999)>0]
+            value_horses=sorted(value_horses,key=lambda h:h["ev"],reverse=True)[:8]
+            if value_horses:
+                for h in value_horses: st.write(f"#{h['number']} {h['name']} · odds {h['odds']:.2f} · AI {h['ai_pct']:.1f}% · EV {h['ev']:+.1f}%")
+            else: st.caption("Inga positiva vinnar-EV hittades med tillgängliga odds. Platsodds saknas i den hämtade datan.")
+            st.markdown('</div>',unsafe_allow_html=True)
         else:
-            st.caption("Ingen aktiv sport-singel har positivt EV med tillgängliga odds – avstå tills bättre oddsdata finns.")
-    bankroll=st.number_input("Tillgänglig spelkassa (kr)",min_value=0.0,value=500.0,step=25.0,key="single_bankroll")
-    prob=st.slider("Egen vinstsannolikhet (%)",1,99,40,key="single_prob")/100
-    odds=st.number_input("Odds",min_value=1.01,value=2.5,step=.05,key="single_odds")
-    ev=prob*odds-1;kelly=max(0,ev/(odds-1));quarter=bankroll*kelly*.25
-    c=st.columns(3);c[0].metric("Förväntat värde",f"{ev*100:+.1f}%");c[1].metric("Full Kelly",f"{kelly*100:.1f}%");c[2].metric("1/4 Kelly",f"{quarter:.2f} kr")
-    if ev<=0:st.warning("Inget positivt EV med angivna antaganden – avstå.")
-    kind=st.selectbox("Speltyp",["DD","LD","Top7","Trio","Tvilling","Komb","Vinnare","Plats","Fotboll – singel"])
-    desc=st.text_input("Val / beskrivning")
-    stake=st.number_input("Insats att registrera (kr)",min_value=0.0,value=round(quarter,2),step=1.0)
-    if st.button("✅ Markera som inlämnad",key="single_submit"):
-        submit_bet("Enloppsspel",kind,stake,1,desc or kind,{"probability":prob,"odds":odds,"quarter_kelly":quarter});st.success("Spelet sparat.")
+            st.info("Välj och analysera en ATG-omgång i Trav-fliken först.")
+
+    with right:
+        st.markdown('<div class="svs-hdr">⚽ SPORT · AUTOMATISKA EV+ & 1/4 KELLY</div>',unsafe_allow_html=True)
+        bankroll=st.number_input("Tillgänglig spelkassa (kr)",min_value=0.0,value=500.0,step=25.0,key="single_bankroll")
+        positive=[]
+        if active_sport:
+            for m,a in zip(active_sport.get("matches",[]),active_sport.get("analyses",[])):
+                for j,sign in enumerate(("1","X","2")):
+                    odd=a["odds"][j]
+                    if odd>1 and a["ev"][j]>0:
+                        prob=float(a["prob"][j]); kelly=max(0,(prob*odd-1)/(odd-1)); quarter=bankroll*kelly*.25
+                        positive.append({"Match":f"{m['home']} – {m['away']}","Tecken":sign,"AI %":a["pct"][j],"Odds":odd,"EV %":round(a["ev"][j],1),"1/4 Kelly kr":round(quarter,2)})
+            if positive:
+                st.dataframe(pd.DataFrame(positive).sort_values("EV %",ascending=False),use_container_width=True,hide_index=True)
+            else: st.info("Inga automatiska EV+-spel med tillgängliga 1X2-odds i aktiv omgång.")
+        else: st.info("Välj en omgång i Fotbollsfliken för automatiska sportdrag.")
+        st.markdown('<div class="match-card"><b>ENLOPPSPEL · KELLY-KALKYLATOR</b>',unsafe_allow_html=True)
+        prob=st.slider("Egen vinstsannolikhet (%)",1,99,40,key="single_prob")/100
+        odds=st.number_input("Odds",min_value=1.01,value=2.5,step=.05,key="single_odds")
+        ev=prob*odds-1; full_kelly=max(0,ev/(odds-1)); quarter=bankroll*full_kelly*.25
+        c=st.columns(3);c[0].metric("EV",f"{ev*100:+.1f}%");c[1].metric("Full Kelly",f"{full_kelly*100:.1f}%");c[2].metric("1/4 Kelly",f"{quarter:.2f} kr")
+        bet_type=st.selectbox("Speltyp",["DD","LD","Top7","Trio","Tvilling","Komb","Vinnare","Plats","Fotboll – singel"],key="single_bet_type")
+        desc=st.text_input("Val / beskrivning",key="single_bet_desc")
+        if st.button("✅ Markera som inlämnad",key="single_submit"):
+            submit_bet("Enloppsspel",bet_type,quarter,1,desc or bet_type,{"probability":prob,"odds":odds,"quarter_kelly":quarter,"ev":ev});st.success("Spelet sparat.")
+        st.markdown('</div>',unsafe_allow_html=True)
+
 
 # ------------------------------ results ---------------------------------------
 def render_results_tab():
