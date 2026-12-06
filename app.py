@@ -928,11 +928,10 @@ with tabs[2]:
             c4.markdown(f"<span class='utg-box'>{utg_disp}</span>", unsafe_allow_html=True)
         else:
             c4.caption(f"Värdekvot: {row['val_ratio']:.2f}")
-        c5.markdown(f"**{row['best_ev']}**")
-
-        else:
+               else:
             c4.caption(f"Värdekvot: {row['val_ratio']:.2f}")
         c5.markdown(f"**{row['best_ev']}**")
+
 
     st.divider()
     sport_share_lines = [f"⚽ {selected_round_name} · {selected_system} ({actual_rows} rader / {actual_rows} kr)"]
