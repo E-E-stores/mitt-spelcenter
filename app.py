@@ -497,13 +497,13 @@ def generate_sport_system(matches, system_name, target_rows, u1_r, u2_r, u3_r, g
     rem = [i for i in ranked if i not in spik_idx]
     halv_idx = set(rem[:n_halv])
     hel_idx = set(rem[n_halv:])
-
     hel_sorted = sorted(list(hel_idx))
     halv_sorted = sorted(list(halv_idx))
-       for g_nr in range(1, 4):
+    utg_grp_map = {}
+    for g_nr in range(1, 4):
         if g_nr - 1 < len(hel_sorted):
             utg_grp_map[hel_sorted[g_nr - 1]] = f"Utgång {g_nr}"
-    for h_i in halv_sorted[(g_nr - 1) * 2: g_nr * 2]:
+        for h_i in halv_sorted[(g_nr - 1) * 2: g_nr * 2]:
             utg_grp_map[h_i] = f"Utgång {g_nr}"
     for extra_hel in hel_sorted[3:]:
         utg_grp_map[extra_hel] = "Fri hel"
